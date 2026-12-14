@@ -701,6 +701,7 @@ function hubApplySession(s) {
   if (sched) sched.style.display = hubCanSee(SCHEDULE_KEY) ? '' : 'none';
   document.getElementById('hubAdminLink').style.display = hubSession.is_admin ? '' : 'none';
   document.getElementById('hubAdminSep').style.display = hubSession.is_admin ? '' : 'none';
+  loadWeekSlides(); loadLeadSlides(); // the schedule and leads panels need the signed-in session
   // Sites send people here to sign in, then they come straight back.
   try { var nx = new URLSearchParams(location.search).get('next'); if (nx && nx.indexOf(HUB_BASE) === 0) location.replace(nx); } catch (e) {}
 }
@@ -945,8 +946,8 @@ async function loadWeekSlides() {
 }
 function shiftWeek(delta) { weekOffset += delta; loadWeekSlides(); }
 function jumpToToday() { weekOffset = 0; loadWeekSlides(); }
-loadWeekSlides();
-setInterval(function(){ if (weekOffset === 0) loadWeekSlides(); }, 5*60*1000); // refresh current week every 5 min
+if (hubSession) loadWeekSlides(); // otherwise hubApplySession loads it right after sign-in
+setInterval(function(){ if (hubSession && weekOffset === 0) loadWeekSlides(); }, 5*60*1000); // refresh current week every 5 min
 
 // setSlideContainers(html) writes the same markup into both displays (schedule-only
 // or leads-only modes). setSlideContainers(miniHtml, tvHtml) writes different markup
@@ -1114,8 +1115,8 @@ async function loadLeadSlides() {
   }
   refreshStaleLeadOverviews(); // fire and forget — patches summaries in as Gemini returns them
 }
-loadLeadSlides();
-setInterval(loadLeadSlides, 5*60*1000); // refresh leads every 5 min, same cadence as the schedule
+if (hubSession) loadLeadSlides();
+setInterval(function(){ if (hubSession) loadLeadSlides(); }, 5*60*1000); // refresh leads every 5 min, same cadence as the schedule
 
 function leadEmptyHtml() {
   return leadsLoaded
