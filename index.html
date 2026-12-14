@@ -434,6 +434,8 @@ body::before{
 .ha-btn.danger{color:#ff9a9a;}
 .ha-msg{font-size:12px;color:var(--text-dim);}
 .ha-msg.err{color:#ff8a8a;}
+@media print{body.printing-sheet>*{display:none!important}body.printing-sheet #hubAdmin{display:block!important;position:static!important;background:#fff!important}body.printing-sheet #hubAdmin .hub-modal-box{box-shadow:none;background:#fff;color:#000;border:0;max-height:none;overflow:visible}body.printing-sheet #hubAdmin .hub-modal-box>*:not(#hubSheet){display:none!important}body.printing-sheet .no-print{display:none!important}body.printing-sheet #hubSlips *{color:#000!important}}
+.slip{border-bottom:1px dashed #888;padding:12px 0;font-size:14px;line-height:1.7;break-inside:avoid}.slip code{font-size:17px;font-weight:700}
 </style>
 </head>
 <body>
@@ -445,10 +447,21 @@ body::before{
   <div class="hub-lock-box">
     <img src="icons/High%20Quality%20NAG%20Logo%20(Trans).png" alt="NAGeo" class="hub-lock-logo">
     <div class="hub-lock-title">NAGeo Hub</div>
-    <div class="hub-lock-sub" id="hubLockSub">Enter your access code to continue</div>
-    <input type="password" id="hubLockInput" placeholder="Access code" autocomplete="off" onkeydown="if(event.key==='Enter')hubSubmitCode()">
-    <button id="hubLockBtn" onclick="hubSubmitCode()">Unlock</button>
+    <div class="hub-lock-sub" id="hubLockSub">Sign in with your company email</div>
+    <input type="email" id="hubLockEmail" placeholder="Email" autocomplete="username" onkeydown="if(event.key==='Enter')document.getElementById('hubLockInput').focus()">
+    <input type="password" id="hubLockInput" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter')hubSubmitCode()">
+    <button id="hubLockBtn" onclick="hubSubmitCode()">Sign in</button>
     <div class="hub-lock-err" id="hubLockErr"></div>
+  </div>
+</div>
+
+<!-- Change my own password -->
+<div class="hub-modal" id="hubMyPw">
+  <div class="hub-modal-box" style="max-width:420px">
+    <div class="hub-modal-hdr"><div class="hub-modal-title">Change my password</div><button class="hub-modal-x" onclick="closeMyPw()">&#10005;</button></div>
+    <div class="hub-modal-note">At least 14 characters. A few random words with a number works well. Let your browser save it.</div>
+    <div class="ha-top" style="flex-direction:column"><input type="password" id="myPwCur" placeholder="Current password" autocomplete="current-password"><input type="password" id="myPwNew" placeholder="New password" autocomplete="new-password"><input type="password" id="myPwNew2" placeholder="New password again" autocomplete="new-password"></div>
+    <div class="ha-actions"><button class="ha-btn primary" id="myPwBtn" onclick="saveMyPw()">Change password</button><span class="ha-msg" id="myPwMsg"></span></div>
   </div>
 </div>
 
@@ -456,12 +469,15 @@ body::before{
 <div class="hub-modal" id="hubAdmin">
   <div class="hub-modal-box">
     <div class="hub-modal-hdr">
-      <div class="hub-modal-title">Access Codes</div>
+      <div class="hub-modal-title">People &amp; Access</div>
       <button class="hub-modal-x" onclick="closeHubAdmin()">&#10005;</button>
     </div>
-    <div class="hub-modal-note">Each code only shows the apps ticked for it. Anyone not ticked simply won't see that app on the hub. Changes apply the next time that person opens the hub.</div>
+    <div class="hub-modal-note">Choose which sites each person can open. Changes apply the next time they open a site.</div>
+    <div class="ha-row"><div class="hub-modal-note" style="margin:0 0 8px">Passwords. No emails are sent. Their old password stops working right away. Save the sheet before closing, it is not shown again.</div>
+      <button class="ha-btn primary" onclick="adminAllPasswords()">New passwords for everyone except me</button> <span class="ha-msg" id="hubGenMsg"></span></div>
+    <div id="hubSheet" style="display:none"><div class="no-print"><button class="ha-btn primary" onclick="window.print()">Print / Save as PDF</button></div><div id="hubSlips"></div></div>
     <div id="hubAdminList"></div>
-    <button class="ha-btn primary" onclick="adminAddRow()">+ Add access code</button>
+    
   </div>
 </div>
 
@@ -521,7 +537,7 @@ body::before{
     <div class="sched-strip" id="schedStrip" style="display:none"><div class="sched-state">Loading schedule…</div></div>
   </div>
 
-  <div class="footer">NAGeo Hub &middot; one front door &middot; <a href="#" id="hubAdminLink" style="display:none" onclick="openHubAdmin();return false">&#9881; Admin</a><span id="hubAdminSep" style="display:none"> &middot; </span><a href="#" onclick="hubSignOut();return false">Sign out</a></div>
+  <div class="footer">NAGeo Hub &middot; one front door &middot; <a href="#" id="hubAdminLink" style="display:none" onclick="openHubAdmin();return false">&#9881; Admin</a><span id="hubAdminSep" style="display:none"> &middot; </span><a href="#" onclick="openMyPw();return false">Change password</a> &middot; <a href="#" onclick="hubSignOut();return false">Sign out</a></div>
 </div>
 
 <div class="viewer" id="viewer">
@@ -642,16 +658,17 @@ var SUPABASE_URL = "https://hpgwwegjsxyxovdattoc.supabase.co";
 var sbClient = (typeof supabase !== 'undefined') ? supabase.createClient(SUPABASE_URL, SCHEDULE_ANON_KEY) : null;
 
 // ══════════════════════════════════════════════════════════
-// ACCESS CODES — each code only unlocks the apps ticked for it. Codes live
-// in Supabase (table hub_access_codes, readable only through the hub_*
-// functions in setup-hub-access.sql, never directly from the browser). A
-// device enters its code once; it's remembered here and re-checked on every
-// load, so changing/deleting a code in Admin takes effect right away.
-// This hides apps from the hub — it doesn't lock the apps' own web addresses.
+// SIGN-IN — one login per person (Supabase Auth). The session is shared with
+// every NAGeo site on this web address, so signing in here unlocks them all.
+// Who can open what lives in staff_profiles / staff_apps, enforced by the
+// database, not just hidden on this page.
 // ══════════════════════════════════════════════════════════
-var HUB_CODE_KEY = 'nageo_hub_code';
-var SCHEDULE_KEY = '__schedule'; // pseudo-app: the Schedule & Leads panel on the hub
-var hubSession = null;           // { id, label, apps, is_admin, code } once unlocked
+var SCHEDULE_KEY = '__schedule';
+var HUB_BASE = 'https://northamericangeothermal.github.io/';
+var HUB_APPS = [['files','NAGeo Files','nageo-files'],['tracker','Install Tracker','nageo-tracker'],['prospect','Prospect ID Log','prospect-id-log'],['leases','NAGeo Leases','lease-tracker'],['invoices','Invoices & Cashflow','Invoices'],['texting','Team Texting','Nageo-call-alerts'],['leads','NAGeo Leads','nageo-leads'],['evals','NAGeo Evaluations','nageo-evals'],['grecs','NAGeo GRECs','nageo-grecs'],['estimator','Selling Tool','nageo-estimator'],['schedule','Schedule & Leads panel',null]];
+var HUB_ROLES = {owner:'Owner',hr:'HR',install_manager:'Install manager',service_manager:'Service manager'};
+var hubSession = null;           // { id, label, apps (site urls), is_admin, profile }
+function hubUrlFor(key) { for (var i=0;i<HUB_APPS.length;i++) if (HUB_APPS[i][0]===key) return HUB_APPS[i][2] ? HUB_BASE+HUB_APPS[i][2]+'/' : SCHEDULE_KEY; return null; }
 
 function visibleTools() {
   if (!hubSession) return [];
@@ -659,15 +676,24 @@ function visibleTools() {
   return TOOLS.filter(function(t){ return hubSession.apps.indexOf(t.url) > -1; });
 }
 function hubCanSee(key) { return !!hubSession && (hubSession.is_admin || hubSession.apps.indexOf(key) > -1); }
-
-async function hubLogin(code) {
-  if (!sbClient) throw new Error('Could not connect. Check your internet and refresh.');
-  var r = await sbClient.rpc('hub_login', { p_code: code });
-  if (r.error) throw new Error(r.error.message || 'Could not check the code.');
-  return r.data; // null if the code isn't valid
+async function hubAuthHeaders() {
+  var r = await sbClient.auth.getSession();
+  return r.data.session ? { 'Authorization': 'Bearer ' + r.data.session.access_token } : {};
 }
-function hubApplySession(s, code) {
-  hubSession = { id: s.id, label: s.label, apps: s.apps || [], is_admin: !!s.is_admin, code: code };
+
+async function hubLoadSession() {
+  var r = await sbClient.auth.getSession();
+  if (!r.data.session) return null;
+  var uid = r.data.session.user.id;
+  var p = await sbClient.from('staff_profiles').select('*').eq('user_id', uid).maybeSingle();
+  if (p.error) throw new Error('Could not load your access. Check your internet and refresh.');
+  if (!p.data || !p.data.active) { await sbClient.auth.signOut(); throw new Error('This account does not have access. Ask Michael.'); }
+  var a = await sbClient.from('staff_apps').select('app_key').eq('user_id', uid);
+  var apps = (a.data || []).map(function(x){ return hubUrlFor(x.app_key); }).filter(Boolean);
+  return { id: uid, label: p.data.full_name, apps: apps, is_admin: !!p.data.is_admin, profile: p.data };
+}
+function hubApplySession(s) {
+  hubSession = s;
   document.getElementById('hubLock').classList.add('hidden');
   document.getElementById('filterInput').value = '';
   renderGrid(visibleTools());
@@ -675,95 +701,123 @@ function hubApplySession(s, code) {
   if (sched) sched.style.display = hubCanSee(SCHEDULE_KEY) ? '' : 'none';
   document.getElementById('hubAdminLink').style.display = hubSession.is_admin ? '' : 'none';
   document.getElementById('hubAdminSep').style.display = hubSession.is_admin ? '' : 'none';
+  // Sites send people here to sign in, then they come straight back.
+  try { var nx = new URLSearchParams(location.search).get('next'); if (nx && nx.indexOf(HUB_BASE) === 0) location.replace(nx); } catch (e) {}
 }
 async function hubSubmitCode() {
-  var input = document.getElementById('hubLockInput'), err = document.getElementById('hubLockErr'), btn = document.getElementById('hubLockBtn');
-  var code = input.value.trim();
-  if (!code) return;
+  var em = document.getElementById('hubLockEmail'), input = document.getElementById('hubLockInput'), err = document.getElementById('hubLockErr'), btn = document.getElementById('hubLockBtn');
+  if (!em.value.trim() || !input.value) return;
   btn.disabled = true; err.textContent = '';
   try {
-    var s = await hubLogin(code);
-    if (!s) { err.textContent = "That code isn't right. Try again."; }
-    else { try { localStorage.setItem(HUB_CODE_KEY, code); } catch (e) {} hubApplySession(s, code); input.value = ''; }
+    var r = await sbClient.auth.signInWithPassword({ email: em.value.trim(), password: input.value });
+    if (r.error) { err.textContent = 'Email or password is not right. Try again.'; }
+    else { var s = await hubLoadSession(); if (s) { input.value = ''; hubApplySession(s); } }
   } catch (e) { err.textContent = e.message; }
   btn.disabled = false;
 }
-function hubSignOut() {
-  try { localStorage.removeItem(HUB_CODE_KEY); } catch (e) {}
+async function hubSignOut() {
+  try { await sbClient.auth.signOut(); } catch (e) {}
   location.reload();
 }
 (async function hubBoot() {
-  var saved = ''; try { saved = localStorage.getItem(HUB_CODE_KEY) || ''; } catch (e) {}
-  if (!saved) return; // lock screen stays up
-  try {
-    var s = await hubLogin(saved);
-    if (s) hubApplySession(s, saved);
-    else { try { localStorage.removeItem(HUB_CODE_KEY); } catch (e) {} document.getElementById('hubLockErr').textContent = 'Your access code was changed. Please enter the new one.'; }
-  } catch (e) { document.getElementById('hubLockErr').textContent = e.message; }
+  try { var s = await hubLoadSession(); if (s) hubApplySession(s); }
+  catch (e) { document.getElementById('hubLockErr').textContent = e.message; }
 })();
 
-// ── Admin panel ──
-var adminRows = [];
+// ── Admin: people, sites, passwords ──
 function openHubAdmin() { document.getElementById('hubAdmin').classList.add('open'); adminLoad(); }
-function closeHubAdmin() { document.getElementById('hubAdmin').classList.remove('open'); }
+function closeHubAdmin() { document.getElementById('hubAdmin').classList.remove('open'); document.getElementById('hubSlips').textContent=''; document.getElementById('hubSheet').style.display='none'; }
+function hel(tag, cls, text) { var e=document.createElement(tag); if(cls)e.className=cls; if(text!=null)e.textContent=text; return e; }
+function hchk(label, on, locked) { var l=hel('label','ha-chk'), i=document.createElement('input'); i.type='checkbox'; i.checked=!!on; i.disabled=!!locked; l.appendChild(i); l.appendChild(document.createTextNode(' '+label)); l.box=i; return l; }
+function hgroup(card, title, items, cls) { var t=hel('div','hub-modal-note',title); t.style.margin='8px 0 2px'; card.appendChild(t); var d=hel('div',cls||'ha-apps'); items.forEach(function(x){d.appendChild(x);}); card.appendChild(d); }
 async function adminLoad() {
-  var list = document.getElementById('hubAdminList');
-  list.innerHTML = '<div class="hub-modal-note">Loading…</div>';
-  var r = await sbClient.rpc('hub_admin_list', { p_admin_code: hubSession.code });
-  if (r.error) { list.innerHTML = '<div class="hub-modal-note" style="color:#ff8a8a">' + esc(r.error.message) + '</div>'; return; }
-  adminRows = r.data || [];
-  adminRender();
+  var list = document.getElementById('hubAdminList'); list.textContent = 'Loading…';
+  var ps = await sbClient.from('staff_profiles').select('*').order('full_name');
+  var as = await sbClient.from('staff_apps').select('*');
+  list.textContent = '';
+  if (ps.error || as.error) { list.appendChild(hel('div','ha-msg err',(ps.error||as.error).message)); return; }
+  ps.data.forEach(function(p){
+    var self = p.user_id === hubSession.id, card = hel('div','ha-row');
+    var has = as.data.filter(function(r){return r.user_id===p.user_id;}).map(function(r){return r.app_key;});
+    card.appendChild(hel('strong',null,p.full_name));
+    var apps = HUB_APPS.map(function(a){ var c=hchk(a[1], p.is_admin||has.indexOf(a[0])>-1, p.is_admin); c.key=a[0]; return c; });
+    var roles = Object.keys(HUB_ROLES).map(function(k){ var c=hchk(HUB_ROLES[k], p.categories.indexOf(k)>-1); c.key=k; return c; });
+    var adm=hchk('Admin', p.is_admin, self), act=hchk('Account on', p.active, self), news=hchk('Can post news', p.can_post_news);
+    hgroup(card,'Sites',apps); hgroup(card,'Role',roles); hgroup(card,'Permissions',[news,adm,act]);
+    adm.box.onchange=function(){ apps.forEach(function(c){ c.box.disabled=adm.box.checked; if(adm.box.checked)c.box.checked=true; }); };
+    var acts=hel('div','ha-actions'), save=hel('button','ha-btn primary','Save'), m=hel('span','ha-msg');
+    save.onclick=async function(){
+      save.disabled=true; m.className='ha-msg'; m.textContent='Saving…';
+      var r=await sbClient.from('staff_profiles').update({ categories: roles.filter(function(c){return c.box.checked;}).map(function(c){return c.key;}), can_post_news: news.box.checked, is_admin: adm.box.checked, active: act.box.checked }).eq('user_id',p.user_id).select();
+      var err=r.error||(!r.data.length&&{message:'Not saved.'});
+      if(!err && !adm.box.checked){
+        var on=apps.filter(function(c){return c.box.checked;}).map(function(c){return c.key;}), off=apps.filter(function(c){return !c.box.checked;}).map(function(c){return c.key;});
+        if(on.length) err=(await sbClient.from('staff_apps').upsert(on.map(function(k){return {user_id:p.user_id,app_key:k};}))).error;
+        if(!err&&off.length) err=(await sbClient.from('staff_apps').delete().eq('user_id',p.user_id).in('app_key',off)).error;
+      }
+      save.disabled=false; m.className='ha-msg'+(err?' err':''); m.textContent=err?err.message:'Saved.';
+    };
+    acts.appendChild(save);
+    if(!self){ var np=hel('button','ha-btn','New password'); np.onclick=async function(){ if(!confirm('Replace '+p.full_name+"'s password now?")) return; np.disabled=true; var e=await adminNewPassword(p); np.disabled=false; m.className='ha-msg'+(e?' err':''); m.textContent=e||'Done. See the sheet at the top.'; }; acts.appendChild(np);
+      var ch=hel('input'); ch.type='text'; ch.placeholder='Or type a password (14+)'; ch.autocomplete='off'; ch.style.cssText='flex:1;min-width:150px;padding:7px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:inherit;font-size:12.5px';
+      var cb=hel('button','ha-btn','Set'); cb.onclick=function(){ adminChoosePw(p, ch, m); }; acts.appendChild(ch); acts.appendChild(cb); }
+    acts.appendChild(m); card.appendChild(acts); list.appendChild(card);
+  });
 }
-function adminAddRow() {
-  adminRows.push({ id: null, label: '', code: '', apps: [], is_admin: false });
-  adminRender();
+var HUB_WORDS_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+function hrnd(n){ var a=new Uint32Array(1), lim=4294967296-(4294967296%n); do{crypto.getRandomValues(a);}while(a[0]>=lim); return a[0]%n; }
+function hubNewPw(){ var o=''; for(var i=0;i<20;i++) o+=HUB_WORDS_ALPHABET.charAt(hrnd(HUB_WORDS_ALPHABET.length)); return o; }
+async function adminSetPw(userId, pw) {
+  var r = await sbClient.functions.invoke('admin-passwords', { body: { action: 'set', user_id: userId, password: pw } });
+  if (!r.error) return null;
+  try { return (await r.error.context.json()).error || r.error.message; } catch (e) { return r.error.message; }
 }
-function adminRender() {
-  document.getElementById('hubAdminList').innerHTML = adminRows.map(function(row, i) {
-    var apps = TOOLS.map(function(t){ return { key: t.url, name: t.name }; }).concat([{ key: SCHEDULE_KEY, name: 'Schedule & Leads panel' }]);
-    var checks = apps.map(function(a) {
-      return '<label class="ha-chk"><input type="checkbox" class="ha-app" data-key="' + esc(a.key) + '"' + (row.is_admin || row.apps.indexOf(a.key) > -1 ? ' checked' : '') + '> ' + esc(a.name) + '</label>';
-    }).join('');
-    return '<div class="ha-row" data-i="' + i + '">'
-      + '<div class="ha-top"><input class="ha-label" placeholder="Name (e.g. Sales team)" value="' + esc(row.label) + '"><input class="ha-code" placeholder="Access code" value="' + esc(row.code) + '"></div>'
-      + '<label class="ha-chk"><input type="checkbox" class="ha-admin" onchange="adminToggleAdmin(' + i + ')"' + (row.is_admin ? ' checked' : '') + '> Admin (sees everything and can edit these codes)</label>'
-      + '<div class="ha-apps' + (row.is_admin ? ' dim' : '') + '">' + checks + '</div>'
-      + '<div class="ha-actions"><button class="ha-btn primary" onclick="adminSave(' + i + ')">Save</button><button class="ha-btn danger" onclick="adminDelete(' + i + ')">Delete</button><span class="ha-msg"></span></div>'
-      + '</div>';
-  }).join('');
+function addSlip(p, pw) {
+  var d=hel('div','slip'); d.appendChild(hel('strong',null,p.full_name)); d.appendChild(hel('br'));
+  d.appendChild(document.createTextNode('Email: '+p.full_name.toLowerCase()+'@northamericangeo.com')); d.appendChild(hel('br'));
+  d.appendChild(document.createTextNode('Password: ')); d.appendChild(hel('code',null,pw)); d.appendChild(hel('br'));
+  d.appendChild(document.createTextNode('Sign in at the NAGeo Hub. Let your browser save it. Do not share it.'));
+  document.getElementById('hubSlips').appendChild(d); document.getElementById('hubSheet').style.display='';
 }
-function adminToggleAdmin(i) {
-  var el = document.querySelector('.ha-row[data-i="' + i + '"]');
-  el.querySelector('.ha-apps').classList.toggle('dim', el.querySelector('.ha-admin').checked);
+async function adminNewPassword(p) { var pw=hubNewPw(), e=await adminSetPw(p.user_id, pw); if(!e) addSlip(p, pw); return e; }
+async function adminAllPasswords() {
+  if(!confirm("Replace everyone else's password now? Their current ones stop working.")) return;
+  var msg=document.getElementById('hubGenMsg'); msg.className='ha-msg'; msg.textContent='Working…';
+  var ps=await sbClient.from('staff_profiles').select('*').order('full_name'); var bad=[];
+  for (var i=0;i<(ps.data||[]).length;i++){ var p=ps.data[i]; if(p.user_id===hubSession.id||!p.active) continue; var e=await adminNewPassword(p); if(e) bad.push(p.full_name+': '+e); }
+  msg.className='ha-msg'+(bad.length?' err':''); msg.textContent=bad.length?bad.join('; '):'Done. Save the sheet below.';
 }
-function adminMsg(el, text, isErr) { var m = el.querySelector('.ha-msg'); m.textContent = text; m.className = 'ha-msg' + (isErr ? ' err' : ''); }
-async function adminSave(i) {
-  var el = document.querySelector('.ha-row[data-i="' + i + '"]'), row = adminRows[i];
-  var label = el.querySelector('.ha-label').value.trim();
-  var code = el.querySelector('.ha-code').value.trim();
-  var isAdmin = el.querySelector('.ha-admin').checked;
-  var apps = Array.prototype.map.call(el.querySelectorAll('.ha-app:checked'), function(c){ return c.getAttribute('data-key'); });
-  if (!label) return adminMsg(el, 'Give it a name.', true);
-  if (code.length < 4) return adminMsg(el, 'Code must be at least 4 characters.', true);
-  if (!isAdmin && !apps.length) return adminMsg(el, 'Tick at least one app.', true);
-  adminMsg(el, 'Saving…');
-  var r = await sbClient.rpc('hub_admin_save', { p_admin_code: hubSession.code, p_id: row.id, p_label: label, p_code: code, p_apps: apps, p_is_admin: isAdmin });
-  if (r.error) return adminMsg(el, r.error.message, true);
-  if (row.id && row.id === hubSession.id) { // editing the code you're signed in with — keep this device signed in
-    try { localStorage.setItem(HUB_CODE_KEY, code); } catch (e) {}
-    hubApplySession({ id: hubSession.id, label: label, apps: apps, is_admin: isAdmin }, code);
-  }
-  await adminLoad();
+function openMyPw() { ['myPwCur','myPwNew','myPwNew2'].forEach(function(i){document.getElementById(i).value='';}); document.getElementById('myPwMsg').textContent=''; document.getElementById('hubMyPw').classList.add('open'); }
+function closeMyPw() { document.getElementById('hubMyPw').classList.remove('open'); }
+async function saveMyPw() {
+  var cur=document.getElementById('myPwCur').value, a=document.getElementById('myPwNew').value, b=document.getElementById('myPwNew2').value;
+  var m=document.getElementById('myPwMsg'), btn=document.getElementById('myPwBtn');
+  function say(t,bad){ m.className='ha-msg'+(bad?' err':''); m.textContent=t; }
+  if(!cur) return say('Enter your current password.',true);
+  if(a.length<14) return say('Use at least 14 characters.',true);
+  if(a!==b) return say('The two new passwords do not match.',true);
+  if(a===cur) return say('Pick a password different from the current one.',true);
+  btn.disabled=true; say('Checking…');
+  var sess=(await sbClient.auth.getSession()).data.session;
+  var email=sess&&sess.user&&sess.user.email;
+  var chk=await sbClient.auth.signInWithPassword({email:email,password:cur});
+  if(chk.error){ btn.disabled=false; return say('Your current password is not right.',true); }
+  var r=await sbClient.auth.updateUser({password:a});
+  btn.disabled=false;
+  if(r.error) return say(r.error.message,true);
+  ['myPwCur','myPwNew','myPwNew2'].forEach(function(i){document.getElementById(i).value='';});
+  say('Password changed.');
 }
-async function adminDelete(i) {
-  var el = document.querySelector('.ha-row[data-i="' + i + '"]'), row = adminRows[i];
-  if (!row.id) { adminRows.splice(i, 1); adminRender(); return; }
-  if (row.id === hubSession.id) return adminMsg(el, "You can't delete the code you're signed in with.", true);
-  if (!confirm('Delete the code "' + row.label + '"? Anyone using it will be locked out.')) return;
-  var r = await sbClient.rpc('hub_admin_delete', { p_admin_code: hubSession.code, p_id: row.id });
-  if (r.error) return adminMsg(el, r.error.message, true);
-  await adminLoad();
+async function adminChoosePw(p, input, m) {
+  var pw=input.value;
+  m.className='ha-msg';
+  if(pw.length<14){ m.className='ha-msg err'; m.textContent='Use at least 14 characters.'; return; }
+  if(!confirm('Set '+p.full_name+"'s password to what you typed? Their old one stops working.")) return;
+  var e=await adminSetPw(p.user_id, pw);
+  input.value=''; m.className='ha-msg'+(e?' err':''); m.textContent=e||'Password set. Tell them what it is.';
 }
+window.addEventListener('beforeprint',function(){document.body.classList.add('printing-sheet');});
+window.addEventListener('afterprint',function(){document.body.classList.remove('printing-sheet');});
 
 function esc(s) { return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 // HCP sometimes returns a job's notes as an array of note objects instead of
@@ -825,7 +879,7 @@ async function fetchScheduleWeek(weekStartDate) {
     return byDate;
   }
   var res = await fetch(SCHEDULE_API_URL + '?start=' + start + '&end=' + end, {
-    headers: SCHEDULE_ANON_KEY ? { 'Authorization': 'Bearer ' + SCHEDULE_ANON_KEY } : {}
+    headers: await hubAuthHeaders()
   });
   if (!res.ok) throw new Error('Schedule fetch failed (' + res.status + ')');
   var data = await res.json();
@@ -1025,7 +1079,7 @@ async function refreshStaleLeadOverviews() {
     try {
       var res = await fetch(LEAD_HCP_SYNC_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + SCHEDULE_ANON_KEY, 'apikey': SCHEDULE_ANON_KEY },
+        headers: Object.assign({ 'Content-Type': 'application/json', 'apikey': SCHEDULE_ANON_KEY }, await hubAuthHeaders()),
         body: JSON.stringify({ action: 'generate_overview', lead_id: l.id })
       });
       var data = await res.json();
