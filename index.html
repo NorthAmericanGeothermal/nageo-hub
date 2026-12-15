@@ -719,7 +719,12 @@ async function hubSubmitCode() {
     if (r.error) { err.textContent = 'Email or password is not right. Try again.'; }
     else {
       var s = await hubLoadSession();
-      if (!s) { err.textContent = 'Signed in, but the session was not saved. Allow cookies and site storage for this site, then try again.'; }
+      if (!s && r.data && r.data.session) { try { await sbClient.auth.setSession({ access_token: r.data.session.access_token, refresh_token: r.data.session.refresh_token }); s = await hubLoadSession(); } catch (e3) { console.error(e3); } }
+      if (!s) {
+        var ls = 'blocked'; try { localStorage.setItem('nageo_t','1'); ls = (localStorage.getItem('nageo_t')==='1') ? 'ok' : 'not kept'; localStorage.removeItem('nageo_t'); } catch (e4) { ls = 'blocked (' + (e4.name||'error') + ')'; }
+        var keys = ''; try { keys = Object.keys(localStorage).filter(function(k){return k.indexOf('sb-')===0;}).join(', ') || 'none'; } catch (e5) { keys = 'unreadable'; }
+        err.textContent = 'Signed in, but the session was not saved. Details for Michael: signin returned a session=' + !!(r.data && r.data.session) + '; browser storage=' + ls + '; saved keys=' + keys + '; cookies=' + navigator.cookieEnabled + '; page=' + location.origin;
+      }
       else { input.value = ''; try { hubApplySession(s); } catch (e2) { console.error(e2); document.getElementById('hubLock').classList.add('hidden'); } }
     }
   } catch (e) { err.textContent = e.message; }
