@@ -655,13 +655,21 @@ var DEMO_SCHEDULE = false;  // set back to true any time to preview with sample 
 // email_threads, email_messages) directly with supabase-js, exactly like
 // the leads site itself does, no extra backend needed.
 var SUPABASE_URL = "https://hpgwwegjsxyxovdattoc.supabase.co";
-var hubStoreLog = [];
-var hubStore = {
-  getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) { hubStoreLog.push('get-err:' + e.name); } hubStoreLog.push('get ' + k.slice(-10) + '=' + (v ? 'yes' : 'no')); return v; },
-  setItem: function(k, v){ try { localStorage.setItem(k, v); hubStoreLog.push('set ' + k.slice(-10) + ' len' + v.length + ' back=' + (localStorage.getItem(k) ? 'yes' : 'NO')); } catch (e) { hubStoreLog.push('set-err:' + e.name); } },
-  removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} hubStoreLog.push('REMOVE ' + k.slice(-10)); }
-};
-var sbClient = (typeof supabase !== 'undefined') ? supabase.createClient(SUPABASE_URL, SCHEDULE_ANON_KEY, { auth: { storage: hubStore, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } }) : null;
+/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, and falls back to a cookie. */
+var NAGEO_SESSION_KEY = 'nageo-sess';
+var nageoStore = (function(){
+  var CK = 'nageo_s_', CHUNK = 1200, mem = {};
+  function ckGet(k){ try { var out = '', i = 0, m; for (;;) { m = document.cookie.match(new RegExp('(?:^|; )' + CK + i + '=([^;]*)')); if (!m) break; out += decodeURIComponent(m[1]); i++; } return i ? out : null; } catch (e) { return null; } }
+  function ckDel(k){ try { for (var i = 0; i < 12; i++) document.cookie = CK + i + '=; path=/; max-age=0; SameSite=Lax; Secure'; } catch (e) {} }
+  function ckSet(k, v){ try { ckDel(k); var n = Math.ceil(v.length / CHUNK); if (n > 12) return false; for (var i = 0; i < n; i++) document.cookie = CK + i + '=' + encodeURIComponent(v.slice(i * CHUNK, (i + 1) * CHUNK)) + '; path=/; max-age=604800; SameSite=Lax; Secure'; return ckGet(k) === v; } catch (e) { return false; } }
+  return {
+    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} if (v) return v; v = ckGet(k); return v || mem[k] || null; },
+    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); delete mem[k]; return; } if (!ckSet(k, v)) mem[k] = v; },
+    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); delete mem[k]; }
+  };
+})();
+var NAGEO_AUTH = { storage: nageoStore, storageKey: NAGEO_SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false };
+var sbClient = (typeof supabase !== 'undefined') ? supabase.createClient(SUPABASE_URL, SCHEDULE_ANON_KEY, { auth: NAGEO_AUTH }) : null;
 
 // ══════════════════════════════════════════════════════════
 // SIGN-IN — one login per person (Supabase Auth). The session is shared with
@@ -727,9 +735,7 @@ async function hubSubmitCode() {
       var s = await hubLoadSession();
       if (!s && r.data && r.data.session) { try { await sbClient.auth.setSession({ access_token: r.data.session.access_token, refresh_token: r.data.session.refresh_token }); s = await hubLoadSession(); } catch (e3) { console.error(e3); } }
       if (!s) {
-        var ls = 'blocked'; try { localStorage.setItem('nageo_t','1'); ls = (localStorage.getItem('nageo_t')==='1') ? 'ok' : 'not kept'; localStorage.removeItem('nageo_t'); } catch (e4) { ls = 'blocked (' + (e4.name||'error') + ')'; }
-        var keys = ''; try { keys = Object.keys(localStorage).filter(function(k){return k.indexOf('sb-')===0;}).join(', ') || 'none'; } catch (e5) { keys = 'unreadable'; }
-        err.textContent = 'Signed in, but the session was not saved. Details for Michael: signin returned a session=' + !!(r.data && r.data.session) + '; browser storage=' + ls + '; saved keys=' + keys + '; cookies=' + navigator.cookieEnabled + '; page=' + location.origin + '; clock-off-by-sec=' + (function(){ try { var ss=r.data.session; return Math.round(Date.now()/1000 - (ss.expires_at - ss.expires_in)); } catch(e){ return 'n/a'; } })() + '; tz=' + (Intl.DateTimeFormat().resolvedOptions().timeZone||'?') + '; now=' + new Date().toISOString() + '; probe=' + (function(){ var out=[]; [['sb-hpgwwegjsxyxovdattoc-auth-token',1946],['sb-probe-auth-token',50],['nageo-sess-probe',1946],['nageo-sess-probe2',50]].forEach(function(t){ var v=new Array(t[1]+1).join('x'), ok='?'; try { localStorage.setItem(t[0],v); ok = localStorage.getItem(t[0])===v ? 'ok' : 'LOST'; localStorage.removeItem(t[0]); } catch(e){ ok='err'; } out.push(t[0].slice(-12)+'/'+t[1]+'='+ok); }); try { sessionStorage.setItem('p','1'); out.push('session='+(sessionStorage.getItem('p')==='1'?'ok':'LOST')); } catch(e){ out.push('session=err'); } return out.join(' '); })() + '; ua=' + navigator.userAgent.slice(0,90) + '; log=' + hubStoreLog.slice(-12).join(' | ');
+        err.textContent = 'Signed in, but this browser would not keep the login (not even as a cookie). Check that cookies and site data are allowed for this site, or try another browser.';
       }
       else { input.value = ''; try { hubApplySession(s); } catch (e2) { console.error(e2); document.getElementById('hubLock').classList.add('hidden'); } }
     }
