@@ -449,7 +449,7 @@ body::before{
     <div class="hub-lock-title">NAGeo Hub</div>
     <div class="hub-lock-sub" id="hubLockSub">Sign in with your company email</div>
     <input type="email" id="hubLockEmail" placeholder="Email" autocomplete="username" onkeydown="if(event.key==='Enter')document.getElementById('hubLockInput').focus()">
-    <input type="password" id="hubLockInput" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter')hubSubmitCode()">
+    <div style="position:relative;display:flex;flex-direction:column"><input type="password" id="hubLockInput" placeholder="Password" autocomplete="current-password" style="padding-right:64px" onkeydown="if(event.key==='Enter')hubSubmitCode()"><button type="button" id="hubLockEye" aria-label="Show or hide password" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);padding:6px 10px;border-radius:8px;background:transparent;color:#9db4d6;font-size:12px;font-weight:600" onclick="var i=document.getElementById('hubLockInput');var show=i.type==='password';i.type=show?'text':'password';this.textContent=show?'Hide':'Show'">Show</button></div>
     <button id="hubLockBtn" onclick="hubSubmitCode()">Sign in</button>
     <div class="hub-lock-err" id="hubLockErr"></div>
   </div>
@@ -703,7 +703,12 @@ function hubApplySession(s) {
   document.getElementById('hubAdminSep').style.display = hubSession.is_admin ? '' : 'none';
   loadWeekSlides(); loadLeadSlides(); // the schedule and leads panels need the signed-in session
   // Sites send people here to sign in, then they come straight back.
-  try { var nx = new URLSearchParams(location.search).get('next'); if (nx && nx.indexOf(HUB_BASE) === 0) location.replace(nx); } catch (e) {}
+  try {
+    var nx = new URLSearchParams(location.search).get('next');
+    // Only go back to another NAGeo site, never to the hub itself (that would reload forever).
+    if (nx && nx.indexOf(HUB_BASE) === 0 && nx.indexOf('/nageo-hub') === -1) location.replace(nx);
+    else if (nx) history.replaceState(null, '', location.pathname);
+  } catch (e) {}
 }
 async function hubSubmitCode() {
   var em = document.getElementById('hubLockEmail'), input = document.getElementById('hubLockInput'), err = document.getElementById('hubLockErr'), btn = document.getElementById('hubLockBtn');
@@ -712,7 +717,11 @@ async function hubSubmitCode() {
   try {
     var r = await sbClient.auth.signInWithPassword({ email: em.value.trim(), password: input.value });
     if (r.error) { err.textContent = 'Email or password is not right. Try again.'; }
-    else { var s = await hubLoadSession(); if (s) { input.value = ''; hubApplySession(s); } }
+    else {
+      var s = await hubLoadSession();
+      if (!s) { err.textContent = 'Signed in, but the session was not saved. Allow cookies and site storage for this site, then try again.'; }
+      else { input.value = ''; try { hubApplySession(s); } catch (e2) { console.error(e2); document.getElementById('hubLock').classList.add('hidden'); } }
+    }
   } catch (e) { err.textContent = e.message; }
   btn.disabled = false;
 }
