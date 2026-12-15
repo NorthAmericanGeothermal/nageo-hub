@@ -655,20 +655,31 @@ var DEMO_SCHEDULE = false;  // set back to true any time to preview with sample 
 // email_threads, email_messages) directly with supabase-js, exactly like
 // the leads site itself does, no extra backend needed.
 var SUPABASE_URL = "https://hpgwwegjsxyxovdattoc.supabase.co";
-/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, and falls back to a cookie. */
+/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, then falls back to a cookie, then to per-tab storage. */
 var NAGEO_SESSION_KEY = 'nageo-sess';
 var nageoStore = (function(){
-  var CK = 'nageo_s_', CHUNK = 1200, mem = {};
+  var CK = 'nageo_s_', CHUNK = 900, mem = {};
   function ckGet(k){ try { var out = '', i = 0, m; for (;;) { m = document.cookie.match(new RegExp('(?:^|; )' + CK + i + '=([^;]*)')); if (!m) break; out += decodeURIComponent(m[1]); i++; } return i ? out : null; } catch (e) { return null; } }
   function ckDel(k){ try { for (var i = 0; i < 12; i++) document.cookie = CK + i + '=; path=/; max-age=0; SameSite=Lax; Secure'; } catch (e) {} }
   function ckSet(k, v){ try { ckDel(k); var n = Math.ceil(v.length / CHUNK); if (n > 12) return false; for (var i = 0; i < n; i++) document.cookie = CK + i + '=' + encodeURIComponent(v.slice(i * CHUNK, (i + 1) * CHUNK)) + '; path=/; max-age=604800; SameSite=Lax; Secure'; return ckGet(k) === v; } catch (e) { return false; } }
+  function ssGet(k){ try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+  function ssSet(k, v){ try { sessionStorage.setItem(k, v); return sessionStorage.getItem(k) === v; } catch (e) { return false; } }
   return {
-    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} if (v) return v; v = ckGet(k); return v || mem[k] || null; },
-    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); delete mem[k]; return; } if (!ckSet(k, v)) mem[k] = v; },
-    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); delete mem[k]; }
+    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} return v || ckGet(k) || ssGet(k) || mem[k] || null; },
+    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; return; } var c = ckSet(k, v); var s = ssSet(k, v); if (!c && !s) mem[k] = v; },
+    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; }
   };
 })();
 var NAGEO_AUTH = { storage: nageoStore, storageKey: NAGEO_SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false };
+// If the hub just sent the person back and there is still no login, stop bouncing and say why.
+function nageoLooped(){ return /[?&]nhb=1(&|$)/.test(location.search); }
+function nageoWhy(){
+  var t = function(f){ try { return f() ? 'ok' : 'LOST'; } catch (e) { return 'blocked'; } };
+  var ls = t(function(){ localStorage.setItem('nt','1'); var r = localStorage.getItem('nt')==='1'; localStorage.removeItem('nt'); return r; });
+  var ss = t(function(){ sessionStorage.setItem('nt','1'); var r = sessionStorage.getItem('nt')==='1'; sessionStorage.removeItem('nt'); return r; });
+  var ck = t(function(){ document.cookie='nt=1; path=/; SameSite=Lax; Secure'; var r = /(?:^|; )nt=1/.test(document.cookie); document.cookie='nt=; path=/; max-age=0; Secure'; return r; });
+  return 'Signed in at the hub, but this page could not see the login. Browser storage: local=' + ls + ', tab=' + ss + ', cookie=' + ck + '. Try Ctrl+Shift+R, or turn off extensions for this site.';
+}
 var sbClient = (typeof supabase !== 'undefined') ? supabase.createClient(SUPABASE_URL, SCHEDULE_ANON_KEY, { auth: NAGEO_AUTH }) : null;
 
 // ══════════════════════════════════════════════════════════
@@ -720,7 +731,7 @@ function hubApplySession(s) {
   try {
     var nx = new URLSearchParams(location.search).get('next');
     // Only go back to another NAGeo site, never to the hub itself (that would reload forever).
-    if (nx && nx.indexOf(HUB_BASE) === 0 && nx.indexOf('/nageo-hub') === -1) location.replace(nx);
+    if (nx && nx.indexOf(HUB_BASE) === 0 && nx.indexOf('/nageo-hub') === -1) location.replace(nx + (nx.indexOf('?') === -1 ? '?' : '&') + 'nhb=1');
     else if (nx) history.replaceState(null, '', location.pathname);
   } catch (e) {}
 }
