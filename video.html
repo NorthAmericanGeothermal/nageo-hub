@@ -52,6 +52,7 @@ dialog{margin:auto;background:#0d1f38;color:inherit;border:0;border-radius:16px;
 <div id="call">
   <div id="bar">
     <span id="roomName"></span>
+    <button type="button" id="linkBtn" hidden>Copy guest link</button>
     <button type="button" id="hubBtn">Open Hub</button>
   </div>
   <div id="asks"></div>
@@ -127,9 +128,7 @@ async function load() {
       }));
       row.appendChild(button(room.invite ? 'Copy guest link' : 'Make guest link', '', function(){
         run(async function(){
-          var code = room.invite || (await api({ action: 'invite', id: room.id })).invite;
-          var link = new URL('guest.html#' + code, location.href).href;
-          try { await navigator.clipboard.writeText(link); $('msg').textContent = 'Guest link copied.'; } catch (e) { prompt('Copy this guest link', link); }
+          if (await copyGuestLink(room)) $('msg').textContent = 'Guest link copied.';
           var note = $('msg').textContent; await load(); $('msg').textContent = note;
         });
       }));
@@ -166,6 +165,13 @@ async function load() {
   });
 }
 
+// Makes the room's guest link if it has none, then copies it. False means it was shown to copy by hand.
+async function copyGuestLink(room) {
+  room.invite = (await api({ action: 'invite', id: room.id })).invite;
+  var link = new URL('guest.html#' + room.invite, location.href).href;
+  try { await navigator.clipboard.writeText(link); return true; } catch (e) { prompt('Copy this guest link', link); return false; }
+}
+
 // Resolves to the typed text, or null if cancelled.
 function askPassword(label) {
   return new Promise(function(done){
@@ -183,6 +189,11 @@ async function join(room) {
   try {
     var r = await api({ action: 'join', id: room.id, password: pw });
     $('call').style.display = 'flex'; $('roomName').textContent = room.name; roomId = room.id; clearInterval(askTimer); askTimer = setInterval(checkGuests, 5000);
+    var lb = $('linkBtn'); lb.hidden = !room.canManage; lb.textContent = 'Copy guest link';
+    lb.onclick = async function(){
+      try { if (await copyGuestLink(room)) { lb.textContent = 'Link copied'; setTimeout(function(){ lb.textContent = 'Copy guest link'; }, 2000); } }
+      catch (e) { alert(e.message); }
+    };
     frame = window.DailyIframe.createFrame($('daily'), { showLeaveButton: true, iframeStyle: { width: '100%', height: '100%', border: '0' } });
     frame.on('left-meeting', leave);
     frame.on('error', async function(ev){ await leave(); $('msg').textContent = (ev && ev.errorMsg) || 'You were removed from the room.'; });
