@@ -221,7 +221,21 @@ async function leave() {
   $('call').style.display = 'none';
   showHub(false); $('side').removeAttribute('src');
   load().catch(function(e){ $('msg').textContent = e.message; });
+  if (!f) return;
+  // Daily's list of who is in a room runs a little behind, so check again a few times.
+  var note = 'You left the call. The list can take up to 30 seconds to show it.';
+  $('msg').textContent = note;
+  [5, 12, 20, 32].forEach(function(s){
+    setTimeout(function(){
+      if (frame) return;
+      if (s === 32 && $('msg').textContent === note) $('msg').textContent = '';
+      load().catch(function(){});
+    }, s * 1000);
+  });
 }
+
+// Closing or navigating away from the page hangs up too.
+window.addEventListener('pagehide', function(){ if (frame) { frame.leave(); leave(); } });
 
 // Guests waiting to get in, or asking to share their screen.
 async function checkGuests() {
