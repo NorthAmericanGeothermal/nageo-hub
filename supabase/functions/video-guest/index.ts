@@ -2,6 +2,8 @@
 // and gets a Daily pass only after a signed-in team member in that room lets them in.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+// The guest page is moving to the company address; both are allowed during the move.
+const ORIGINS = ["https://northamericangeothermal.github.io", "https://meet.northamericangeo.com"];
 const CORS = {
   "Access-Control-Allow-Origin": "https://northamericangeothermal.github.io",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
@@ -20,7 +22,7 @@ async function daily(path: string, method = "GET", body?: unknown) {
 }
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
-Deno.serve(async (req) => {
+async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return reply({ error: "Use POST." }, 405);
   try {
@@ -88,4 +90,11 @@ Deno.serve(async (req) => {
     console.error(e);
     return reply({ error: "Something went wrong. Try again." }, 500);
   }
+}
+
+Deno.serve(async (req) => {
+  const res = await handle(req);
+  const origin = req.headers.get("Origin") || "";
+  if (ORIGINS.includes(origin)) res.headers.set("Access-Control-Allow-Origin", origin);
+  return res;
 });

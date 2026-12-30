@@ -9,6 +9,10 @@ const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 const b64 = (a: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(a)));
 
+// A short guest code, without letters and digits that look alike.
+const CODE = "23456789abcdefghjkmnpqrstuvwxyz";
+const inviteCode = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (n) => CODE[n % CODE.length]).join("");
+
 async function hashPw(pw: string, salt: string) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
   return b64(await crypto.subtle.deriveBits(
@@ -123,7 +127,7 @@ Deno.serve(async (req) => {
     if (body.action === "invite" || body.action === "invite_off") {
       if (!canManage) return reply({ error: "Only the person who made the room, or an admin, can manage its guest link." }, 403);
       let invite: string | null = null;
-      if (body.action === "invite") invite = room.invite || crypto.randomUUID().replace(/-/g, "");
+      if (body.action === "invite") invite = room.invite || inviteCode();
       const { error } = await db.from("video_rooms").update({ invite }).eq("id", room.id);
       if (error) throw error;
       if (!invite) await eject(await dropGuests());
