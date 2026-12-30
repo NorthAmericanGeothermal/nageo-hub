@@ -23,6 +23,8 @@ dialog{margin:auto;background:#0d1f38;color:inherit;border:0;border-radius:16px;
 #bar{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));background:#0d1f38}
 #roomName{font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #bar button{padding:7px 14px;white-space:nowrap}
+#asks div{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px;background:#1b3a5c}
+#asks button{padding:6px 14px}
 #stage{flex:1;display:flex;min-height:0;position:relative}
 #daily{flex:1;min-width:0}
 #grip{width:8px;cursor:col-resize;background:#123055;touch-action:none}
@@ -52,6 +54,7 @@ dialog{margin:auto;background:#0d1f38;color:inherit;border:0;border-radius:16px;
     <span id="roomName"></span>
     <button type="button" id="hubBtn">Open Hub</button>
   </div>
+  <div id="asks"></div>
   <div id="stage">
     <div id="daily"></div>
     <div id="grip" hidden></div>
@@ -87,7 +90,7 @@ var NAGEO_AUTH = { storage: nageoStore, storageKey: NAGEO_SESSION_KEY, persistSe
 
 var sb = supabase.createClient("https://hpgwwegjsxyxovdattoc.supabase.co", "sb_publishable_D2PqYQoJjZ8koEM9NPvmeg_KB_Wa66H", { auth: NAGEO_AUTH });
 var $ = function(id){ return document.getElementById(id); };
-var frame = null, aloneTimer = null, joining = false;
+var frame = null, aloneTimer = null, joining = false, askTimer = null, roomId = null;
 
 async function api(body) {
   var r = await sb.functions.invoke('video-rooms', { body: body });
@@ -121,6 +124,17 @@ async function load() {
           var pw = await askPassword('New password for "' + room.name + '". Leave blank to remove it.');
           if (pw !== null) { await api({ action: 'set_password', id: room.id, password: pw }); await load(); }
         });
+      }));
+      row.appendChild(button(room.invite ? 'Copy guest link' : 'Make guest link', '', function(){
+        run(async function(){
+          var code = room.invite || (await api({ action: 'invite', id: room.id })).invite;
+          var link = new URL('guest.html#' + code, location.href).href;
+          try { await navigator.clipboard.writeText(link); $('msg').textContent = 'Guest link copied.'; } catch (e) { prompt('Copy this guest link', link); }
+          var note = $('msg').textContent; await load(); $('msg').textContent = note;
+        });
+      }));
+      if (room.invite) row.appendChild(button('Turn off link', '', function(){
+        run(async function(){ await api({ action: 'invite_off', id: room.id }); await load(); });
       }));
       row.appendChild(button('Delete', '', function(){
         if (confirm('Delete the room "' + room.name + '"?')) run(async function(){ await api({ action: 'delete', id: room.id }); await load(); });
@@ -168,7 +182,7 @@ async function join(room) {
   joining = true;
   try {
     var r = await api({ action: 'join', id: room.id, password: pw });
-    $('call').style.display = 'flex'; $('roomName').textContent = room.name;
+    $('call').style.display = 'flex'; $('roomName').textContent = room.name; roomId = room.id; clearInterval(askTimer); askTimer = setInterval(checkGuests, 5000);
     frame = window.DailyIframe.createFrame($('daily'), { showLeaveButton: true, iframeStyle: { width: '100%', height: '100%', border: '0' } });
     frame.on('left-meeting', leave);
     frame.on('error', async function(ev){ await leave(); $('msg').textContent = (ev && ev.errorMsg) || 'You were removed from the room.'; });
@@ -190,11 +204,36 @@ function watchAlone() {
 
 async function leave() {
   clearTimeout(aloneTimer); aloneTimer = null;
+  clearInterval(askTimer); roomId = null; $('asks').textContent = '';
   var f = frame; frame = null;
   if (f) { try { await f.destroy(); } catch (e) {} }
   $('call').style.display = 'none';
   showHub(false); $('side').removeAttribute('src');
   load().catch(function(e){ $('msg').textContent = e.message; });
+}
+
+// Guests waiting to get in, or asking to share their screen.
+async function checkGuests() {
+  var id = roomId; if (!id) return;
+  try {
+    var r = await api({ action: 'requests', id: id });
+    if (roomId !== id) return;
+    var box = $('asks'); box.textContent = '';
+    var add = function(kind, text, yes){
+      return function(g){
+        var line = el('div'); line.appendChild(el('span', null, g.name + text));
+        [[yes, true], ['No', false]].forEach(function(c){
+          line.appendChild(button(c[0], c[1] ? 'primary' : '', async function(){
+            line.remove();
+            try { await api({ action: 'answer', id: id, guest: g.guest, kind: kind, ok: c[1] }); } catch (e) { alert(e.message); }
+          }));
+        });
+        box.appendChild(line);
+      };
+    };
+    r.join.forEach(add('join', ' (guest) wants to join', 'Let in'));
+    r.share.forEach(add('share', ' (guest) wants to share their screen', 'Allow'));
+  } catch (e) {}
 }
 
 // The hub sits beside the call (over it on a phone). The call keeps running either way.

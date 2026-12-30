@@ -58,7 +58,7 @@ Deno.serve(async (req) => {
     const password = String(body.password || "");
 
     if (body.action === "list") {
-      const { data: rooms, error } = await db.from("video_rooms").select("id,name,daily_name,pw_hash,closed,created_by").order("created_at");
+      const { data: rooms, error } = await db.from("video_rooms").select("id,name,daily_name,pw_hash,closed,created_by,invite").order("created_at");
       if (error) throw error;
       const { data: unlocks } = sid
         ? await db.from("video_unlocks").select("room_id").eq("session_id", sid).eq("user_id", uid)
@@ -74,6 +74,7 @@ Deno.serve(async (req) => {
           unlocked: open.has(r.id),
           closed: !!r.closed,
           canManage: me.is_admin || r.created_by === uid,
+          invite: me.is_admin || r.created_by === uid ? r.invite : null,
           people: ((presence.data || {})[r.daily_name] || []).map((p: { userName?: string; userId?: string }) =>
             ({ name: p.userName || "Someone", ticket: me.is_admin ? p.userId : undefined })),
         })),
@@ -103,6 +104,69 @@ Deno.serve(async (req) => {
     if (!room) return reply({ error: "That room no longer exists." }, 404);
     const canManage = me.is_admin || room.created_by === uid;
 
+    // Removes guests from the guest list, so they have to ask again.
+    const dropGuests = async () => {
+      const { data: rows, error } = await db.from("video_guests").select("id").eq("room_id", room.id);
+      if (error) throw error;
+      const ids = (rows || []).map((g: { id: string }) => g.id);
+      if (ids.length) await db.from("video_guests").update({ status: "removed" }).eq("room_id", room.id);
+      return ids;
+    };
+    const eject = async (ids: string[]) => {
+      for (let i = 0; i < ids.length; i += 100) {
+        const out = await daily("/rooms/" + room.daily_name + "/eject", "POST", { user_ids: ids.slice(i, i + 100), ban: true });
+        // 404 means nobody is in the room right now.
+        if (!out.ok && out.status !== 404) throw new Error("eject failed " + out.status);
+      }
+    };
+
+    if (body.action === "invite" || body.action === "invite_off") {
+      if (!canManage) return reply({ error: "Only the person who made the room, or an admin, can manage its guest link." }, 403);
+      let invite: string | null = null;
+      if (body.action === "invite") invite = room.invite || crypto.randomUUID().replace(/-/g, "");
+      const { error } = await db.from("video_rooms").update({ invite }).eq("id", room.id);
+      if (error) throw error;
+      if (!invite) await eject(await dropGuests());
+      return reply({ ok: true, invite });
+    }
+
+    // Guest requests can only be seen and answered by a team member who is in the room right now,
+    // so a locked room's guests are approved only by someone who got past its password.
+    if (body.action === "requests" || body.action === "answer") {
+      const presence = await daily("/presence");
+      const here: { id: string; userId?: string }[] = (presence.data || {})[room.daily_name] || [];
+      const { data: mine } = await db.from("video_tickets").select("ticket").eq("room_id", room.id).eq("user_id", uid);
+      const inRoom = (mine || []).some((t: { ticket: string }) => here.some((p) => p.userId === t.ticket));
+      if (!inRoom) return body.action === "requests" ? reply({ join: [], share: [] }) : reply({ error: "Join the room first." }, 403);
+
+      if (body.action === "requests") {
+        const { data: guests, error } = await db.from("video_guests").select("id,name,status,share,seen_at").eq("room_id", room.id);
+        if (error) throw error;
+        const fresh = new Date(Date.now() - 30_000).toISOString();
+        const pick = (g: { id: string; name: string }) => ({ guest: g.id, name: g.name });
+        return reply({
+          join: (guests || []).filter((g: { status: string; seen_at: string }) => g.status === "waiting" && g.seen_at >= fresh).map(pick),
+          share: (guests || []).filter((g: { status: string; share: string }) => g.status === "joined" && g.share === "asked").map(pick),
+        });
+      }
+
+      const { data: guest } = await db.from("video_guests").select("*").eq("id", String(body.guest || "")).eq("room_id", room.id).maybeSingle();
+      if (!guest) return reply({ error: "That guest has left." }, 404);
+      if (body.kind === "join" && guest.status === "waiting") {
+        await db.from("video_guests").update({ status: body.ok ? "admitted" : "denied" }).eq("id", guest.id);
+      } else if (body.kind === "share" && guest.status === "joined") {
+        if (body.ok) {
+          const sessions = here.filter((p) => p.userId === guest.id);
+          if (!sessions.length) return reply({ error: "That guest has left." }, 404);
+          const data = Object.fromEntries(sessions.map((p) => [p.id, { canSend: ["video", "audio", "screenVideo", "screenAudio"] }]));
+          const out = await daily("/rooms/" + room.daily_name + "/update-permissions", "POST", { data });
+          if (!out.ok) return reply({ error: "Daily could not allow sharing. Try again." }, 502);
+        }
+        await db.from("video_guests").update({ share: body.ok ? "allowed" : "none" }).eq("id", guest.id);
+      }
+      return reply({ ok: true });
+    }
+
     if (["kick", "kick_all", "lock_again", "close", "reopen"].includes(body.action)) {
       if (!me.is_admin) return reply({ error: "Only an admin can do that." }, 403);
 
@@ -113,11 +177,7 @@ Deno.serve(async (req) => {
         const { data: rows, error } = await q;
         if (error) throw error;
         const ids = (rows || []).map((r: { ticket: string }) => r.ticket);
-        for (let i = 0; i < ids.length; i += 100) {
-          const out = await daily("/rooms/" + room.daily_name + "/eject", "POST", { user_ids: ids.slice(i, i + 100), ban: true });
-          // 404 means nobody is in the room right now.
-          if (!out.ok && out.status !== 404) throw new Error("eject failed " + out.status);
-        }
+        await eject(ids);
       };
       const forget = async (person?: string) => {
         let q = db.from("video_unlocks").delete().eq("room_id", room.id);
@@ -127,6 +187,12 @@ Deno.serve(async (req) => {
       };
 
       if (body.action === "kick") {
+        const { data: g } = await db.from("video_guests").select("id").eq("id", String(body.ticket || "")).eq("room_id", room.id).maybeSingle();
+        if (g) {
+          await db.from("video_guests").update({ status: "removed" }).eq("id", g.id);
+          await eject([g.id]);
+          return reply({ ok: true });
+        }
         const { data: t } = await db.from("video_tickets").select("user_id").eq("ticket", String(body.ticket || "")).eq("room_id", room.id).maybeSingle();
         if (!t) return reply({ error: "That person has already left." }, 404);
         await forget(t.user_id);
@@ -139,6 +205,7 @@ Deno.serve(async (req) => {
         if (body.action === "close") await db.from("video_rooms").update({ closed: true }).eq("id", room.id);
         await forget();
         await kick();
+        await eject(await dropGuests());
       }
       return reply({ ok: true });
     }
