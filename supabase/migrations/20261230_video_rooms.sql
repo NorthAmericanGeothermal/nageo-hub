@@ -34,3 +34,5 @@ alter table public.video_rooms enable row level security;
 alter table public.video_pw_fails enable row level security;
 alter table public.video_unlocks enable row level security;
 alter table public.video_tickets enable row level security;
+-- Only the server function uses these tables.
+grant select, insert, update, delete on public.video_rooms, public.video_pw_fails, public.video_unlocks, public.video_tickets to service_role;

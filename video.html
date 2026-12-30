@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>NAGeo Video Rooms</title>
+<title>NAGeo Video Calls</title>
 <meta name="theme-color" content="#0f2341">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -37,7 +37,7 @@ dialog{margin:auto;background:#0d1f38;color:inherit;border:0;border-radius:16px;
 </head>
 <body>
 <main>
-  <header><h1>Video Rooms</h1><a href="./">&larr; Hub</a></header>
+  <header><h1>Video Calls</h1><a href="./">&larr; Hub</a></header>
   <div id="msg" role="alert"></div>
   <div id="rooms">Loading&hellip;</div>
   <form id="new" hidden>
@@ -221,7 +221,7 @@ $('new').onsubmit = function(ev){
 
 (async function(){
   var s = await sb.auth.getSession();
-  if (!s.data.session) { $('rooms').innerHTML = 'Please <a href="./">sign in at the hub</a> first, then open Video Rooms again.'; return; }
+  if (!s.data.session) { $('rooms').innerHTML = 'Please <a href="./">sign in at the hub</a> first, then open Video Calls again.'; return; }
   try { await load(); } catch (e) { $('rooms').textContent = ''; $('msg').textContent = e.message; return; }
   setInterval(function(){ if (!frame && !document.hidden) load().catch(function(){}); }, 15000);
 })();

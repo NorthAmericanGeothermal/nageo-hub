@@ -41,11 +41,16 @@ Deno.serve(async (req) => {
     const uid = auth.user.id;
     const sid = sessionId(jwt);
 
-    const { data: me } = await db.from("staff_profiles").select("full_name,is_admin,active").eq("user_id", uid).maybeSingle();
+    // Read the person's own access as them, the same way the hub does.
+    const asUser = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      global: { headers: { Authorization: "Bearer " + jwt } },
+    });
+    const { data: me, error: meError } = await asUser.from("staff_profiles").select("full_name,is_admin,active").eq("user_id", uid).maybeSingle();
+    if (meError) throw meError;
     if (!me?.active) return reply({ error: "This account does not have access." }, 403);
     if (!me.is_admin) {
-      const { data: app } = await db.from("staff_apps").select("app_key").eq("user_id", uid).eq("app_key", "video").maybeSingle();
-      if (!app) return reply({ error: "Video rooms are not turned on for you. Ask Michael." }, 403);
+      const { data: app } = await asUser.from("staff_apps").select("app_key").eq("user_id", uid).eq("app_key", "video").maybeSingle();
+      if (!app) return reply({ error: "Video Calls is not turned on for you. Ask Michael." }, 403);
     }
     if (!Deno.env.get("DAILY_API_KEY")) return reply({ error: "Daily is not connected yet (missing API key)." }, 503);
 
