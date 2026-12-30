@@ -167,7 +167,8 @@ async function load() {
 
 // Makes the room's guest link if it has none, then copies it. False means it was shown to copy by hand.
 async function copyGuestLink(room) {
-  room.invite = (await api({ action: 'invite', id: room.id })).invite;
+  // Only ask the server when there is no link yet: a wait here can stop the browser allowing the copy.
+  if (!room.invite) room.invite = (await api({ action: 'invite', id: room.id })).invite;
   var link = new URL('guest.html#' + room.invite, location.href).href;
   try { await navigator.clipboard.writeText(link); return true; } catch (e) { prompt('Copy this guest link', link); return false; }
 }
