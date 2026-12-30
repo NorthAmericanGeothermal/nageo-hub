@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>NAGeo Video Rooms</title>
+<meta name="theme-color" content="#0f2341">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#060d1a;color:#f4f7fc;min-height:100vh}
+main{max-width:720px;margin:0 auto;padding:24px 16px}
+a{color:#8fe396}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+.room,form{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:16px;margin-bottom:12px}
+.room{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.info{flex:1;min-width:180px}.who{font-size:13px;opacity:.65;margin-top:4px}.who.live{color:#8fe396;opacity:1}
+button{font:inherit;font-weight:600;padding:10px 16px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:transparent;color:inherit;cursor:pointer}
+button.primary{background:#2e7d32;border-color:#2e7d32}
+input{font:inherit;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:inherit;width:100%;margin-bottom:10px}
+#msg{color:#ffb4a9;min-height:22px;margin-bottom:8px}
+dialog{margin:auto;background:#0d1f38;color:inherit;border:0;border-radius:16px;width:min(340px,92vw)}dialog form{margin:0;border:0;background:none}dialog::backdrop{background:rgba(0,0,0,.6)}
+#call{position:fixed;top:0;left:0;right:0;height:100vh;height:100dvh;background:#060d1a;display:none;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+#bar{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));background:#0d1f38}
+#roomName{font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#bar button{padding:7px 14px;white-space:nowrap}
+#stage{flex:1;display:flex;min-height:0;position:relative}
+#daily{flex:1;min-width:0}
+#grip{width:8px;cursor:col-resize;background:#123055;touch-action:none}
+#side{width:420px;border:0;background:#060d1a}
+#grip[hidden],#side[hidden]{display:none}
+.dragging iframe{pointer-events:none}
+@media (max-width:800px){#grip{display:none}#side{position:absolute;inset:0;width:100%!important;height:100%}}
+.people{width:100%;display:flex;gap:8px;flex-wrap:wrap}
+.people button,.admin button{font-size:13px;padding:6px 10px}
+.admin{width:100%;display:flex;gap:8px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Video Rooms</h1><a href="./">&larr; Hub</a></header>
+  <div id="msg" role="alert"></div>
+  <div id="rooms">Loading&hellip;</div>
+  <form id="new" hidden>
+    <h3 style="margin-bottom:10px">New room</h3>
+    <input id="newName" maxlength="40" placeholder="Room name" required>
+    <input id="newPw" type="password" autocomplete="new-password" placeholder="Password (optional)">
+    <button class="primary">Create room</button>
+  </form>
+</main>
+<div id="call">
+  <div id="bar">
+    <span id="roomName"></span>
+    <button type="button" id="hubBtn">Open Hub</button>
+  </div>
+  <div id="stage">
+    <div id="daily"></div>
+    <div id="grip" hidden></div>
+    <iframe id="side" name="nageoMini" title="Hub" allow="camera; microphone; fullscreen" hidden></iframe>
+  </div>
+</div>
+<dialog id="pwBox">
+  <form method="dialog">
+    <p id="pwLabel" style="margin-bottom:10px"></p>
+    <input id="pwInput" type="password" autocomplete="off">
+    <button class="primary" value="ok">OK</button> <button value="cancel" formnovalidate>Cancel</button>
+  </form>
+</dialog>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@daily-co/daily-js"></script>
+<script>
+/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, then falls back to a cookie, then to per-tab storage. */
+var NAGEO_SESSION_KEY = 'nageo-sess';
+var nageoStore = (function(){
+  var CK = 'nageo_s_', CHUNK = 900, mem = {};
+  function ckGet(k){ try { var out = '', i = 0, m; for (;;) { m = document.cookie.match(new RegExp('(?:^|; )' + CK + i + '=([^;]*)')); if (!m) break; out += decodeURIComponent(m[1]); i++; } return i ? out : null; } catch (e) { return null; } }
+  function ckDel(k){ try { for (var i = 0; i < 12; i++) document.cookie = CK + i + '=; path=/; max-age=0; SameSite=Lax; Secure'; } catch (e) {} }
+  function ckSet(k, v){ try { ckDel(k); var n = Math.ceil(v.length / CHUNK); if (n > 12) return false; for (var i = 0; i < n; i++) document.cookie = CK + i + '=' + encodeURIComponent(v.slice(i * CHUNK, (i + 1) * CHUNK)) + '; path=/; max-age=604800; SameSite=Lax; Secure'; return ckGet(k) === v; } catch (e) { return false; } }
+  function ssGet(k){ try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+  function ssSet(k, v){ try { sessionStorage.setItem(k, v); return sessionStorage.getItem(k) === v; } catch (e) { return false; } }
+  return {
+    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} return v || ckGet(k) || ssGet(k) || mem[k] || null; },
+    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; return; } var c = ckSet(k, v); var s = ssSet(k, v); if (!c && !s) mem[k] = v; },
+    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; }
+  };
+})();
+var NAGEO_AUTH = { storage: nageoStore, storageKey: NAGEO_SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false };
+
+var sb = supabase.createClient("https://hpgwwegjsxyxovdattoc.supabase.co", "sb_publishable_D2PqYQoJjZ8koEM9NPvmeg_KB_Wa66H", { auth: NAGEO_AUTH });
+var $ = function(id){ return document.getElementById(id); };
+var frame = null, aloneTimer = null, joining = false;
+
+async function api(body) {
+  var r = await sb.functions.invoke('video-rooms', { body: body });
+  if (r.error) {
+    var m = 'Could not reach the server. Check your internet.';
+    try { m = (await r.error.context.json()).error || m; } catch (e) {}
+    throw new Error(m);
+  }
+  return r.data;
+}
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function button(text, cls, fn) { var b = el('button', cls, text); b.type = 'button'; b.onclick = fn; return b; }
+async function run(fn) { $('msg').textContent = ''; try { await fn(); } catch (e) { $('msg').textContent = e.message; } }
+
+async function load() {
+  var data = await api({ action: 'list' });
+  var box = $('rooms'); box.textContent = '';
+  $('new').hidden = false;
+  if (!data.rooms.length) box.appendChild(el('p', 'who', 'No rooms yet. Make the first one below.'));
+  data.rooms.forEach(function(room){
+    var row = el('div', 'room'), info = el('div', 'info');
+    var lock = room.locked ? (room.unlocked ? '\u{1F513} ' : '\u{1F512} ') : '';
+    info.appendChild(el('strong', null, lock + room.name + (room.closed ? ' (closed)' : '')));
+    var names = room.people.map(function(p){ return p.name; }).join(', ');
+    info.appendChild(el('div', 'who' + (room.people.length ? ' live' : ''), room.people.length ? 'In here: ' + names : 'Empty'));
+    row.appendChild(info);
+    if (!room.closed || data.isAdmin) row.appendChild(button('Join', 'primary', function(){ run(function(){ return join(room); }); }));
+    if (room.canManage) {
+      row.appendChild(button('Password', '', function(){
+        run(async function(){
+          var pw = await askPassword('New password for "' + room.name + '". Leave blank to remove it.');
+          if (pw !== null) { await api({ action: 'set_password', id: room.id, password: pw }); await load(); }
+        });
+      }));
+      row.appendChild(button('Delete', '', function(){
+        if (confirm('Delete the room "' + room.name + '"?')) run(async function(){ await api({ action: 'delete', id: room.id }); await load(); });
+      }));
+    }
+    if (data.isAdmin) {
+      var admin = el('div', 'admin');
+      var act = function(label, action, question) {
+        admin.appendChild(button(label, '', function(){
+          if (!question || confirm(question)) run(async function(){ await api({ action: action, id: room.id }); await load(); });
+        }));
+      };
+      act('Kick everyone', 'kick_all', 'Remove everyone from "' + room.name + '"?');
+      if (room.locked) act('Ask for password again', 'lock_again');
+      if (room.closed) act('Reopen room', 'reopen');
+      else act('Close room', 'close', 'Remove everyone and close "' + room.name + '" until you reopen it?');
+      row.appendChild(admin);
+      if (room.people.length) {
+        var people = el('div', 'people');
+        room.people.forEach(function(p){
+          if (p.ticket) people.appendChild(button('Kick ' + p.name, '', function(){
+            if (confirm('Remove ' + p.name + ' from "' + room.name + '"?')) run(async function(){ await api({ action: 'kick', id: room.id, ticket: p.ticket }); await load(); });
+          }));
+        });
+        row.appendChild(people);
+      }
+    }
+    box.appendChild(row);
+  });
+}
+
+// Resolves to the typed text, or null if cancelled.
+function askPassword(label) {
+  return new Promise(function(done){
+    var d = $('pwBox'); $('pwLabel').textContent = label; $('pwInput').value = ''; d.returnValue = '';
+    d.onclose = function(){ done(d.returnValue === 'ok' ? $('pwInput').value : null); };
+    d.showModal();
+  });
+}
+
+async function join(room) {
+  if (joining || frame) return;
+  var pw = '';
+  if (room.locked && !room.unlocked) { pw = await askPassword('Password for "' + room.name + '"'); if (!pw) return; }
+  joining = true;
+  try {
+    var r = await api({ action: 'join', id: room.id, password: pw });
+    $('call').style.display = 'flex'; $('roomName').textContent = room.name;
+    frame = window.DailyIframe.createFrame($('daily'), { showLeaveButton: true, iframeStyle: { width: '100%', height: '100%', border: '0' } });
+    frame.on('left-meeting', leave);
+    frame.on('error', async function(ev){ await leave(); $('msg').textContent = (ev && ev.errorMsg) || 'You were removed from the room.'; });
+    frame.on('joined-meeting', watchAlone);
+    frame.on('participant-joined', watchAlone);
+    frame.on('participant-left', watchAlone);
+    await frame.join({ url: r.url, token: r.token });
+  } catch (e) { await leave(); throw e; }
+  finally { joining = false; }
+}
+
+// Minutes are billed per person, so someone left alone in a room is dropped after 15 minutes.
+function watchAlone() {
+  if (!frame) return;
+  var alone = Object.keys(frame.participants()).length <= 1;
+  if (!alone) { clearTimeout(aloneTimer); aloneTimer = null; return; }
+  if (!aloneTimer) aloneTimer = setTimeout(async function(){ await leave(); $('msg').textContent = 'You were alone for 15 minutes, so you left the room.'; }, 15 * 60 * 1000);
+}
+
+async function leave() {
+  clearTimeout(aloneTimer); aloneTimer = null;
+  var f = frame; frame = null;
+  if (f) { try { await f.destroy(); } catch (e) {} }
+  $('call').style.display = 'none';
+  showHub(false); $('side').removeAttribute('src');
+  load().catch(function(e){ $('msg').textContent = e.message; });
+}
+
+// The hub sits beside the call (over it on a phone). The call keeps running either way.
+function showHub(on) {
+  var side = $('side');
+  if (on && !side.getAttribute('src')) side.src = './';
+  side.hidden = !on; $('grip').hidden = !on;
+  $('hubBtn').textContent = !on ? 'Open Hub' : (matchMedia('(max-width:800px)').matches ? 'Back to call' : 'Close Hub');
+}
+$('hubBtn').onclick = function(){ showHub($('side').hidden); };
+$('grip').onpointerdown = function(e){
+  var grip = $('grip'); grip.setPointerCapture(e.pointerId); $('call').classList.add('dragging');
+  grip.onpointermove = function(m){ $('side').style.width = Math.max(320, Math.min(window.innerWidth - 260, window.innerWidth - m.clientX)) + 'px'; };
+  grip.onpointerup = grip.onpointercancel = function(){ grip.onpointermove = null; $('call').classList.remove('dragging'); };
+};
+
+$('new').onsubmit = function(ev){
+  ev.preventDefault();
+  run(async function(){
+    await api({ action: 'create', name: $('newName').value, password: $('newPw').value });
+    $('new').reset(); await load();
+  });
+};
+
+(async function(){
+  var s = await sb.auth.getSession();
+  if (!s.data.session) { $('rooms').innerHTML = 'Please <a href="./">sign in at the hub</a> first, then open Video Rooms again.'; return; }
+  try { await load(); } catch (e) { $('rooms').textContent = ''; $('msg').textContent = e.message; return; }
+  setInterval(function(){ if (!frame && !document.hidden) load().catch(function(){}); }, 15000);
+})();
+</script>
+</body>
+</html>
