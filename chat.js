@@ -10,7 +10,7 @@
   var SW = '/nageo-hub/chat-sw.js';
   var ALL = 'all';
 
-  var sb, me = null, rooms = [], form = null, iAmAdmin = false, people = [], names = {}, unread = {}, current = null, msgs = [], lastId = 0, channel = null, timer = null;
+  var sb, me = null, rooms = [], form = null, iAmAdmin = false, people = [], names = {}, unread = {}, hits = {}, audience = [], current = null, msgs = [], lastId = 0, channel = null, timer = null;
   var seen = {}, pending = null, links = {}, files = { allowed: false, unlocked: false }, customers = null, lastPick = null, root, host, ui = {}, audio = null;
 
   /* ---------- sign-in: reuse the page's own client so there is only one ---------- */
@@ -96,6 +96,9 @@
     '.tools .btn{margin:0;background:rgba(255,255,255,.1)}',
     '.msg{max-width:82%;margin:6px 0;padding:8px 11px;border-radius:12px;background:rgba(255,255,255,.09);font-size:14px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}',
     '.msg.mine{margin-left:auto;background:#2e7d32}',
+    '.msg.tagged{border-left:4px solid #e53935}',
+    '.badge.quiet{background:rgba(255,255,255,.18)}',
+    '.tags{max-height:180px;overflow-y:auto;border-top:1px solid rgba(255,255,255,.12)}',
     '.meta{font-size:11px;opacity:.65;margin-bottom:2px}',
     '.send{display:flex;gap:8px;padding:10px;border-top:1px solid rgba(255,255,255,.1)}',
     'textarea{flex:1;resize:none;height:42px;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#fff;font-size:16px}',
@@ -144,7 +147,15 @@
     ui.err = el('div', 'err');
     ui.send = el('div', 'send');
     ui.input = el('textarea'); ui.input.placeholder = 'Message…'; ui.input.maxLength = 4000;
-    ui.input.onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+    ui.tags = el('div', 'tags'); ui.tags.style.display = 'none';
+    ui.input.oninput = ui.input.onclick = suggest;
+    ui.input.onkeydown = function (e) {
+      if (ui.tags.style.display !== 'none') {
+        if (e.key === 'Escape') { e.preventDefault(); ui.tags.style.display = 'none'; return; }
+        if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) { e.preventDefault(); ui.tags.firstChild.click(); return; }
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    };
     ui.sendBtn = button('btn', 'Send', send);
     ui.input.onpaste = function (e) {
       var f = Array.prototype.filter.call((e.clipboardData || {}).files || [], function (x) { return /^image\//.test(x.type); });
@@ -162,14 +173,14 @@
     ui.tools = el('div', 'tools');
     ui.sound = button('btn', '', function () { try { localStorage.setItem('nageo-chat-sound', soundOn() ? 'off' : 'on'); } catch (e) {} render(); });
     ui.tools.append(ui.sound, button('btn', 'Test ping', function () { unlockAudio(); setTimeout(beep, 60); testPop(); }));
-    ui.panel.append(hdr, ui.body, ui.err, ui.chip, ui.send, ui.tools);
+    ui.panel.append(hdr, ui.body, ui.err, ui.chip, ui.tags, ui.send, ui.tools);
     // Typing in the chat must not trigger the page's own keyboard shortcuts.
     ['keydown', 'keyup', 'keypress'].forEach(function (t) { root.addEventListener(t, function (e) { e.stopPropagation(); }); });
     root.append(ui.fab, ui.panel);
   }
   function destroy() {
     if (host) host.remove();
-    dropPending(); links = {}; customers = null; lastPick = null; files = { allowed: false, unlocked: false }; host = null; me = null; rooms = []; form = null; current = null; msgs = []; lastId = 0; seen = {}; unread = {};
+    dropPending(); links = {}; customers = null; lastPick = null; files = { allowed: false, unlocked: false }; host = null; me = null; rooms = []; form = null; current = null; msgs = []; lastId = 0; seen = {}; unread = {}; hits = {}; audience = [];
     if (channel) { sb.removeChannel(channel); channel = null; }
     clearInterval(timer);
   }
@@ -182,7 +193,9 @@
     if (current) markRead(current);
     render(); refresh();
   }
-  function total() { return Object.keys(unread).reduce(function (a, k) { return a + unread[k]; }, 0); }
+  // The red number on the bubble counts only direct messages and tags.
+  function total() { return Object.keys(hits).reduce(function (a, k) { return a + hits[k]; }, 0); }
+  function isHit(m) { return m.recipient === me.id || (m.mentions || []).indexOf(me.id) > -1; }
 
   function roomOf(t) { return t && t.indexOf('r:') === 0 ? rooms.filter(function (r) { return r.id === t.slice(2); })[0] : null; }
   function label(t) {
@@ -202,6 +215,7 @@
     ui.more.style.display = thread && r && (r.kind === 'group' || canManage(r)) ? '' : 'none';
     ui.title.textContent = form && /^save/.test(form.type) ? 'Save to Files' : form && form.type === 'new' ? (form.kind === 'room' ? 'New room' : 'New group chat') : !current ? 'Team chat' : label(current);
     ui.send.style.display = thread ? '' : 'none';
+    if (!thread) ui.tags.style.display = 'none';
     showPending();
     ui.tools.style.display = current || form ? 'none' : '';
     ui.sound.textContent = soundOn() ? '🔔 Sound on' : '🔕 Sound off';
@@ -210,14 +224,14 @@
     if (form) return form.type === 'new' ? renderNew() : form.type === 'save' ? renderSave() : form.type === 'saved' ? renderSaved() : renderInfo();
     if (!current) return renderList();
     msgs.forEach(function (m) {
-      var mine = m.sender === me.id, d = el('div', 'msg' + (mine ? ' mine' : ''));
+      var mine = m.sender === me.id, d = el('div', 'msg' + (mine ? ' mine' : '') + ((m.mentions || []).indexOf(me.id) > -1 ? ' tagged' : ''));
       var when = new Date(m.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
       d.append(el('div', 'meta', (mine ? 'You' : names[m.sender] || 'Former teammate') + ' · ' + when));
       if (m.photo) {
         d.appendChild(photoView(m.photo));
         if (files.allowed) d.appendChild(button('btn gray', 'Save to Files', function () { openSave(m); }));
       }
-      if (m.body) d.appendChild(el('div', null, m.body));
+      if (m.body) d.appendChild(bodyView(m));
       ui.body.appendChild(d);
     });
     if (!msgs.length) ui.body.appendChild(el('div', 'note', 'No messages yet.'));
@@ -227,7 +241,8 @@
   function row(t, text) {
     var b = button('row', null, function () { openThread(t); });
     b.appendChild(el('span', null, text));
-    if (unread[t]) b.appendChild(badge(unread[t]));
+    if (hits[t]) b.appendChild(badge(hits[t]));
+    else if (unread[t]) { var g = badge(unread[t]); g.className = 'badge quiet'; b.appendChild(g); }
     ui.body.appendChild(b);
   }
   function section(title, kind) {
@@ -403,6 +418,46 @@
     if (!on) return;
     pending.shots.forEach(function (x) { var img = el('img'); img.src = x.url; img.alt = 'Photo to send'; ui.chip.appendChild(img); });
     ui.chip.append(el('span', null, pending.shots.length + ' ready'), button('ib', '✕', function () { dropPending(); showPending(); }, 'Remove photos'));
+  }
+
+  /* ---------- @tags ---------- */
+  async function loadAudience(t) {
+    var ids = null;
+    if (t === ALL) ids = people.map(function (p) { return p.user_id; });
+    else if (t.indexOf('r:') === 0) {
+      var r = await sb.rpc('chat_room_people', { p_room: t.slice(2) });
+      if (!r.error) ids = r.data.map(function (x) { return x.user_id; });
+    }
+    if (current === t) audience = (ids || []).filter(function (u) { return u !== me.id && names[u]; });
+  }
+  // Typing @ lists the people in this chat; picking one writes their name.
+  function suggest() {
+    var at = ui.input.selectionStart, m = /(^|\s)@([^@\n]{0,30})$/.exec(ui.input.value.slice(0, at));
+    ui.tags.textContent = '';
+    var q = m ? m[2].toLowerCase() : null;
+    var hit = q === null ? [] : audience.filter(function (u) {
+      var n = names[u].toLowerCase();
+      return n.indexOf(q) === 0 || n.split(' ').some(function (w) { return q && w.indexOf(q) === 0; });
+    }).slice(0, 6);
+    hit.forEach(function (u) {
+      var b = button('row', '@' + names[u], function () {
+        var start = at - m[2].length - 1, word = '@' + names[u] + ' ';
+        ui.input.value = ui.input.value.slice(0, start) + word + ui.input.value.slice(at);
+        ui.tags.style.display = 'none'; ui.input.focus();
+        ui.input.setSelectionRange(start + word.length, start + word.length);
+      });
+      ui.tags.appendChild(b);
+    });
+    ui.tags.style.display = hit.length ? '' : 'none';
+  }
+  // Message text with tagged names in bold.
+  function bodyView(m) {
+    var d = el('div'), tags = [];
+    (m.mentions || []).forEach(function (u) { if (names[u]) tags.push('@' + names[u], '@' + names[u].split(' ')[0]); });
+    if (!tags.length) { d.textContent = m.body; return d; }
+    var re = new RegExp('(' + tags.sort(function (a, b) { return b.length - a.length; }).map(function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|') + ')', 'gi');
+    m.body.split(re).forEach(function (part, i) { if (part) d.appendChild(i % 2 ? el('b', null, part) : document.createTextNode(part)); });
+    return d;
   }
 
   /* ---------- save to NAGeo Files ---------- */
@@ -615,7 +670,7 @@
 
   /* ---------- messages ---------- */
   function threadOf(m) { return m.room_id ? 'r:' + m.room_id : m.recipient === null ? ALL : (m.sender === me.id ? m.recipient : m.sender); }
-  var COLS = 'id,sender,recipient,room_id,body,photo,created_at';
+  var COLS = 'id,sender,recipient,room_id,body,photo,created_at,mentions';
 
   async function loadRooms() {
     var r = await sb.from('chat_rooms').select('id,name,kind,created_by,restricted,roles').order('name');
@@ -624,20 +679,20 @@
   // Picks up rooms and groups other people made, or removed.
   async function refresh() {
     if (!me) return;
-    var before = JSON.stringify([rooms, unread]);
+    var before = JSON.stringify([rooms, unread, hits]);
     await loadRooms(); await loadUnread();
     if (!me) return;
     if (current && current.indexOf('r:') === 0 && !roomOf(current)) { current = null; form = null; return render(); }
-    if (isOpen() && current && !form) delete unread[current];
+    if (isOpen() && current && !form) { delete unread[current]; delete hits[current]; }
     showBadge();
-    if (!current && !form && before !== JSON.stringify([rooms, unread])) render();
+    if (!current && !form && before !== JSON.stringify([rooms, unread, hits])) render();
   }
 
   async function loadUnread() {
     var r = await sb.rpc('chat_unread');
     if (r.error) return;
-    unread = {};
-    r.data.forEach(function (x) { unread[x.thread] = Number(x.n); });
+    unread = {}; hits = {};
+    r.data.forEach(function (x) { unread[x.thread] = Number(x.n); if (Number(x.hits)) hits[x.thread] = Number(x.hits); });
   }
   async function loadThread(t) {
     var q = sb.from('chat_messages').select(COLS).order('id', { ascending: false }).limit(100);
@@ -649,7 +704,8 @@
     return r.data.reverse();
   }
   async function openThread(t) {
-    form = null; current = t; msgs = []; render();
+    form = null; current = t; msgs = []; audience = []; ui.tags.style.display = 'none'; render();
+    loadAudience(t);
     try {
       var got = await loadThread(t);
       if (current !== t) return;
@@ -660,7 +716,7 @@
   }
   function markRead(t) {
     var top = msgs.length ? msgs[msgs.length - 1].id : 0;
-    delete unread[t];
+    delete unread[t]; delete hits[t];
     if (top) sb.rpc('chat_mark_read', { p_thread: t, p_id: top }).then(function () {});
     showBadge();
   }
@@ -672,7 +728,8 @@
     if (current === t) { msgs.push(m); msgs.sort(function (a, b) { return a.id - b.id; }); }
     if (!mine) {
       pingOnce(m.id);
-      if (watching) markRead(t); else unread[t] = (unread[t] || 0) + 1;
+      if (watching) markRead(t);
+      else { unread[t] = (unread[t] || 0) + 1; if (isHit(m)) hits[t] = (hits[t] || 0) + 1; }
     }
     // A half-filled form is left alone; only the count changes.
     var show = function () { if (form) showBadge(); else render(); };
@@ -691,7 +748,7 @@
     var body = ui.input.value.trim(), to = current;
     var batch = pending && pending.thread === to ? pending : null;
     if ((!body && !batch) || !to || ui.sendBtn.disabled) return;
-    ui.sendBtn.disabled = true; ui.err.textContent = '';
+    ui.sendBtn.disabled = true; ui.err.textContent = ''; ui.tags.style.display = 'none';
     var shots = batch ? batch.shots : [null];
     while (shots.length) {
       var shot = shots[0];

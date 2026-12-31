@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
     const { data: msg, error } = await db.from("chat_messages")
       .update({ pushed_at: new Date().toISOString() })
       .eq("id", id).eq("sender", auth.user.id).is("pushed_at", null)
-      .select("id,sender,recipient,room_id,body,photo").maybeSingle();
+      .select("id,sender,recipient,room_id,body,photo,mentions").maybeSingle();
     if (error) throw error;
     if (!msg) return reply({ sent: 0 });
 
@@ -62,20 +62,22 @@ Deno.serve(async (req) => {
     const to = staff!.map((p) => p.user_id).filter((u) =>
       u !== msg.sender && (!msg.recipient || u === msg.recipient) && (!members || members.has(u)));
     if (!to.length) return reply({ sent: 0 });
-    const { data: subs } = await db.from("chat_push_subs").select("endpoint,p256dh,auth").in("user_id", to);
+    const { data: subs } = await db.from("chat_push_subs").select("user_id,endpoint,p256dh,auth").in("user_id", to);
 
     const vapid = await keys();
     webpush.setVapidDetails("https://northamericangeothermal.github.io/nageo-hub/", vapid.pub, vapid.priv);
-    const payload = JSON.stringify({
+    const where = room ? " in " + room.name : " to Everyone";
+    const tagged = new Set((msg.mentions || []) as string[]);
+    const payload = (user: string) => JSON.stringify({
       id: msg.id,
       thread: msg.room_id ? "r:" + msg.room_id : msg.recipient ? msg.sender : "all",
-      title: msg.recipient ? from.full_name : from.full_name + (room ? " in " + room.name : " to Everyone"),
+      title: msg.recipient ? from.full_name : from.full_name + (tagged.has(user) ? " tagged you" : "") + (tagged.has(user) && !room ? "" : where),
       body: !msg.body ? "Sent a photo" : msg.body.length > 160 ? msg.body.slice(0, 157) + "..." : msg.body,
     });
     let sent = 0;
     await Promise.all((subs || []).map(async (s) => {
       try {
-        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, { TTL: 86400, urgency: "high" });
+        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload(s.user_id), { TTL: 86400, urgency: "high" });
         sent++;
       } catch (e) {
         const code = (e as { statusCode?: number }).statusCode;
