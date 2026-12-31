@@ -120,7 +120,7 @@ Deno.serve(async (req) => {
       if (password && password.length < 4) return reply({ error: "Room passwords need at least 4 characters." }, 400);
       const salt = password ? b64(crypto.getRandomValues(new Uint8Array(16))) : null;
       const dailyName = "nageo-" + crypto.randomUUID().slice(0, 18);
-      const made = await daily("/rooms", "POST", { name: dailyName, privacy: "private", properties: { enable_screenshare: true } });
+      const made = await daily("/rooms", "POST", { name: dailyName, privacy: "private", properties: { enable_screenshare: true, enable_chat: true } });
       if (!made.ok) return reply({ error: "Daily could not make the room: " + (made.data.info || made.status) }, 502);
       const { error } = await db.from("video_rooms").insert({
         name, daily_name: dailyName, created_by: uid,
@@ -369,7 +369,8 @@ Deno.serve(async (req) => {
           exp: Math.floor(Date.now() / 1000) + 4 * 3600, eject_at_token_exp: true,
         },
       });
-      const info = await daily("/rooms/" + room.daily_name);
+      // Text chat in the call, for anyone who cannot speak. Set on each join so older rooms get it too.
+      const info = await daily("/rooms/" + room.daily_name, "POST", { properties: { enable_chat: true } });
       if (!token.ok || !info.ok) return reply({ error: "Daily could not open the room. Try again." }, 502);
       return reply({ url: info.data.url, token: token.data.token });
     }
