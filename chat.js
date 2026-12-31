@@ -52,13 +52,23 @@
       });
     });
   }
+  // A burst of messages chimes once, then stays quiet for 15 seconds. Shared by every open NAGeo tab.
+  var QUIET = 15000, chimed = 0;
+  function chime() {
+    var now = Date.now();
+    try { chimed = Math.max(chimed, +localStorage.getItem('nageo-chat-chimed') || 0); } catch (e) {}
+    if (now - chimed < QUIET) return;
+    chimed = now;
+    try { localStorage.setItem('nageo-chat-chimed', now); } catch (e) {}
+    beep();
+  }
   // With several NAGeo tabs open, only one of them pings for a given message.
   function pingOnce(id) {
     if (!soundOn() || !audio || audio.state !== 'running') return;
-    if (!navigator.locks) return beep();
+    if (!navigator.locks) return chime();
     navigator.locks.request('nageo-ping-' + id, { ifAvailable: true }, function (lock) {
       if (!lock) return;
-      beep();
+      chime();
       return new Promise(function (r) { setTimeout(r, 4000); });
     });
   }

@@ -5,18 +5,24 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 const pages = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true })
   .then((list) => list.filter((c) => c.url.startsWith(self.location.origin) && !/\/(video|guest)\.html/.test(c.url)));
 
+// The computer's own sound plays at most once in 15 seconds; every message still pops up.
+let sounded = 0;
+
 self.addEventListener('push', (event) => {
   let d = {};
   try { d = event.data.json(); } catch (e) {}
-  event.waitUntil(pages().then((list) =>
-    self.registration.showNotification(d.title || 'NAGeo chat', {
+  event.waitUntil(pages().then((list) => {
+    // A page in front of the person already pings, so the system sound is skipped.
+    const quiet = list.some((c) => c.focused) || Date.now() - sounded < 15000;
+    if (!quiet) sounded = Date.now();
+    return self.registration.showNotification(d.title || 'NAGeo chat', {
       body: d.body || 'New message',
       tag: 'nageo-' + (d.id || Date.now()),
       icon: 'icons/icons/icon-192.png',
-      // A page in front of the person already pings, so the system sound is skipped.
-      silent: list.some((c) => c.focused),
+      silent: quiet,
       data: { thread: d.thread || 'all' },
-    })));
+    });
+  }));
 });
 
 self.addEventListener('notificationclick', (event) => {
