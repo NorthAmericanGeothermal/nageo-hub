@@ -615,17 +615,19 @@
   var installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   var canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
+  var alertsFailed = false; // allowed, but this device could not be signed up
   function notifyBanner() {
     var text = null, ask = false;
     if (isIOS && !installed) text = 'For alerts on this iPhone or iPad: open the Hub in Safari, tap Share, then Add to Home Screen. Open it from that icon and turn alerts on.';
     else if (!canPush) text = 'This browser cannot show pop-up alerts.';
     else if (Notification.permission === 'denied') text = 'Pop-up alerts are blocked. Allow notifications for this site in the browser settings.';
-    else if (Notification.permission !== 'granted') { text = 'Get a pop-up when a message arrives, even when this page is in the background.'; ask = true; }
+    else if (Notification.permission !== 'granted') { text = 'Get a pop-up when a message arrives, even when the app is closed.'; ask = true; }
+    else if (alertsFailed) { text = 'Alerts are not set up on this device yet.'; ask = true; }
     if (!text) return;
     var n = el('div', 'note', text);
     if (ask) n.appendChild(button('btn', 'Turn on alerts', function () {
       Notification.requestPermission().then(function (p) { return p === 'granted' ? subscribe() : null; })
-        .then(render).catch(function (e) { ui.err.textContent = 'Could not turn alerts on: ' + e.message; });
+        .then(render).catch(function (e) { alertsFailed = true; render(); ui.err.textContent = 'Could not turn alerts on. Please tap Turn on alerts again.'; console.warn('chat alerts', e); });
     }));
     ui.body.appendChild(n);
   }
@@ -650,6 +652,7 @@
     var j = sub.toJSON();
     var r = await sb.rpc('chat_save_sub', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
     if (r.error) throw new Error(r.error.message);
+    alertsFailed = false;
   }
   // Signing out stops alerts on this device, so the next person does not get them.
   async function unsubscribe() {
@@ -797,7 +800,7 @@
     build(); render();
     channel = sb.channel('nageo-chat').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, function (p) { receive(p.new); }).subscribe();
     timer = setInterval(catchUp, 20000);
-    subscribe().catch(function (e) { console.warn('chat alerts', e); });
+    subscribe().catch(function (e) { alertsFailed = true; console.warn('chat alerts', e); });
     var want = new URLSearchParams(location.search).get('chat');
     if (want && (want === ALL || names[want] || roomOf(want))) { toggle(); openThread(want); }
   }

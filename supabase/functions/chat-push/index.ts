@@ -33,9 +33,13 @@ Deno.serve(async (req) => {
       }
       return r.data as { pub: string; priv: string };
     };
+    // Active staff only.
+    const people = await db.rpc("chat_push_staff");
+    if (people.error) throw people.error;
+    const staff = people.data as { user_id: string; full_name: string }[];
+    const from = staff.find((p) => p.user_id === auth.user.id);
     if (key) {
-      const me = await db.from("staff_profiles").select("active").eq("user_id", auth.user.id).maybeSingle();
-      if (!me.data?.active) return reply({ error: "This account does not have access." }, 403);
+      if (!from) return reply({ error: "This account does not have access." }, 403);
       return reply({ key: (await keys()).pub });
     }
 
@@ -46,8 +50,6 @@ Deno.serve(async (req) => {
     if (error) throw error;
     if (!msg) return reply({ sent: 0 });
 
-    const { data: staff } = await db.from("staff_profiles").select("user_id,full_name").eq("active", true);
-    const from = staff?.find((p) => p.user_id === msg.sender);
     if (!from) return reply({ error: "This account does not have access." }, 403);
     let room: { name: string } | null = null;
     let members: Set<string> | null = null;
@@ -59,7 +61,7 @@ Deno.serve(async (req) => {
       if (m.error) throw m.error;
       members = new Set((m.data as { user_id: string }[]).map((x) => x.user_id));
     }
-    const to = staff!.map((p) => p.user_id).filter((u) =>
+    const to = staff.map((p) => p.user_id).filter((u) =>
       u !== msg.sender && (!msg.recipient || u === msg.recipient) && (!members || members.has(u)));
     if (!to.length) return reply({ sent: 0 });
     const { data: subs } = await db.from("chat_push_subs").select("user_id,endpoint,p256dh,auth").in("user_id", to);
