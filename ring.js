@@ -34,11 +34,11 @@
   document.addEventListener('touchend', unlock, true);   // iPhone only counts the lift of a finger
   document.addEventListener('click', unlock, true);
 
-  // The ringtone is a recorded voice, repeated. A trill stands in if the recording cannot be loaded.
+  // The ringtone is a short recorded chime, repeated. A trill stands in if the recording cannot be loaded.
   var clip = null, clipLoad = null;
   function loadClip() {
     unlock();
-    if (!clipLoad && audio) clipLoad = fetch('/nageo-hub/ring-voice.mp3')
+    if (!clipLoad && audio) clipLoad = fetch('/nageo-hub/ring-tone.mp3')
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
       .then(function (data) { return new Promise(function (ok, no) { audio.decodeAudioData(data, ok, no); }); })
       .then(function (buffer) { clip = buffer; })
