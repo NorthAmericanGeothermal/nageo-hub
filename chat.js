@@ -110,7 +110,10 @@
     '.pick input{width:18px;height:18px}',
     '.btn.gray{background:rgba(255,255,255,.14)}',
     '.photo{display:block;max-width:100%;max-height:220px;border-radius:8px;margin-top:4px;cursor:zoom-in}',
-    '.chip{display:flex;align-items:center;gap:8px;padding:8px 10px 0;font-size:13px}',
+    '.chip{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px 0;font-size:13px}',
+    '.doc{display:block;margin-top:4px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.25);color:#fff;text-decoration:none;word-break:break-all}',
+    '.chip .doc,.tile .doc{margin:0;font-size:12px}',
+    '.tile .doc{height:92px;overflow:hidden;padding-top:30px}',
     '.chip img{height:48px;border-radius:6px}',
     '.viewer{position:fixed;inset:0;z-index:8002;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;cursor:zoom-out}',
     '.viewer img{max-width:96%;max-height:92%}',
@@ -158,12 +161,12 @@
     };
     ui.sendBtn = button('btn', 'Send', send);
     ui.input.onpaste = function (e) {
-      var f = Array.prototype.filter.call((e.clipboardData || {}).files || [], function (x) { return /^image\//.test(x.type); });
+      var f = Array.prototype.filter.call((e.clipboardData || {}).files || [], function (x) { return true; });
       if (f.length) { e.preventDefault(); attach(f); }
     };
-    ui.file = document.createElement('input'); ui.file.type = 'file'; ui.file.accept = 'image/*'; ui.file.multiple = true; ui.file.style.display = 'none';
+    ui.file = document.createElement('input'); ui.file.type = 'file'; ui.file.multiple = true; ui.file.style.display = 'none';
     ui.file.onchange = function () { attach(Array.prototype.slice.call(ui.file.files)); ui.file.value = ''; };
-    ui.send.append(button('ib', '📷', function () { ui.file.click(); }, 'Add a photo'), ui.file, ui.input, ui.sendBtn);
+    ui.send.append(button('ib', '📎', function () { ui.file.click(); }, 'Add a photo or file'), ui.file, ui.input, ui.sendBtn);
     ui.chip = el('div', 'chip');
     ui.panel.addEventListener('dragover', function (e) { e.preventDefault(); });
     ui.panel.addEventListener('drop', function (e) {
@@ -228,7 +231,7 @@
       var when = new Date(m.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
       d.append(el('div', 'meta', (mine ? 'You' : names[m.sender] || 'Former teammate') + ' · ' + when));
       if (m.photo) {
-        d.appendChild(photoView(m.photo));
+        d.appendChild(m.file_name ? fileView(m) : photoView(m.photo));
         if (files.allowed) d.appendChild(button('btn gray', 'Save to Files', function () { openSave(m); }));
       }
       if (m.body) d.appendChild(bodyView(m));
@@ -361,7 +364,21 @@
     ui.body.appendChild(leave);
   }
 
-  /* ---------- photos ---------- */
+  /* ---------- photos and files ---------- */
+  function sizeText(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  // Things a browser can show open in a tab; everything else downloads under its own name.
+  function fileView(m) {
+    var a = el('a', 'doc', '📄 ' + m.file_name + (m.file_size != null ? ' · ' + sizeText(m.file_size) : ''));
+    a.target = '_blank'; a.rel = 'noopener';
+    var path = m.photo, have = links[path];
+    if (have && have.until > Date.now()) a.href = have.url;
+    else sb.storage.from('chat-photos').createSignedUrl(path, 3600, /\.(pdf|png|jpe?g|gif|webp|heic|mp4|mov|webm|mp3|m4a|wav)$/i.test(m.file_name) ? undefined : { download: m.file_name }).then(function (r) {
+      if (r.error) { a.textContent = m.file_name + ' could not be loaded'; return; }
+      links[path] = { url: r.data.signedUrl, until: Date.now() + 3000000 };
+      a.href = r.data.signedUrl;
+    });
+    return a;
+  }
   function photoView(path) {
     var img = el('img', 'photo'); img.alt = 'Photo';
     img.onload = function () { if (ui.body.scrollHeight - ui.body.scrollTop - ui.body.clientHeight < 300) ui.body.scrollTop = ui.body.scrollHeight; };
@@ -395,29 +412,37 @@
     });
   }
   async function attach(list) {
-    var to = current, bad = 0; ui.err.textContent = '';
+    var to = current; ui.err.textContent = '';
     for (var i = 0; i < list.length; i++) {
-      try {
-        var blob = await shrink(list[i]);
-        if (current !== to) return;
-        if (pending && pending.thread !== to) dropPending();
-        if (!pending) pending = { thread: to, shots: [] };
-        if (pending.shots.length >= 10) { ui.err.textContent = 'Send 10 photos at a time at most.'; break; }
-        pending.shots.push({ blob: blob, url: URL.createObjectURL(blob) });
-      } catch (e) { bad++; }
+      var f = list[i], shot = null;
+      // Ordinary photos are shrunk; anything else (or a picture this device can't read) goes as it is.
+      if (/^image\/(jpe?g|png|webp|heic|heif)$/i.test(f.type)) {
+        try { var blob = await shrink(f); shot = { blob: blob, url: URL.createObjectURL(blob) }; } catch (e) {}
+      }
+      if (current !== to) return;
+      if (!shot) {
+        if (f.size > 52428800) { ui.err.textContent = f.name + ' is over 50 MB, so it can\'t be sent.'; continue; }
+        shot = { blob: f, name: (f.name || 'file').slice(-200) };
+      }
+      if (pending && pending.thread !== to) dropPending();
+      if (!pending) pending = { thread: to, shots: [] };
+      if (pending.shots.length >= 10) { ui.err.textContent = 'Send 10 at a time at most.'; break; }
+      pending.shots.push(shot);
     }
-    if (bad) ui.err.textContent = 'A picture could not be opened. Try a JPG or PNG.';
     showPending(); ui.input.focus();
   }
-  function dropPending() { if (pending) pending.shots.forEach(function (x) { URL.revokeObjectURL(x.url); }); pending = null; }
-  // Photos wait under the chat they were picked in, so they can't go to another one by mistake.
+  function dropPending() { if (pending) pending.shots.forEach(function (x) { if (x.url) URL.revokeObjectURL(x.url); }); pending = null; }
+  // Attachments wait under the chat they were picked in, so they can't go to another one by mistake.
   function showPending() {
     ui.chip.textContent = '';
     var on = pending && pending.shots.length && !form && pending.thread === current;
     ui.chip.style.display = on ? '' : 'none';
     if (!on) return;
-    pending.shots.forEach(function (x) { var img = el('img'); img.src = x.url; img.alt = 'Photo to send'; ui.chip.appendChild(img); });
-    ui.chip.append(el('span', null, pending.shots.length + ' ready'), button('ib', '✕', function () { dropPending(); showPending(); }, 'Remove photos'));
+    pending.shots.forEach(function (x) {
+      if (x.name) return ui.chip.appendChild(el('span', 'doc', '📄 ' + x.name));
+      var img = el('img'); img.src = x.url; img.alt = 'Photo to send'; ui.chip.appendChild(img);
+    });
+    ui.chip.append(el('span', null, pending.shots.length + ' ready'), button('ib', '✕', function () { dropPending(); showPending(); }, 'Remove attachments'));
   }
 
   /* ---------- @tags ---------- */
@@ -485,9 +510,9 @@
     var go = button('btn', '', function () { saveToFiles(f, go); });
     var count = function () {
       var n = shots.filter(function (m) { return f.chosen[m.id]; }).length;
-      go.textContent = 'Save ' + n + (n === 1 ? ' photo' : ' photos'); go.disabled = !n || !f.customer;
+      go.textContent = 'Save ' + n + (n === 1 ? ' item' : ' items'); go.disabled = !n || !f.customer;
     };
-    var head = el('div', 'sec'); head.appendChild(el('span', null, 'Photos'));
+    var head = el('div', 'sec'); head.appendChild(el('span', null, 'Photos and files'));
     var grid = el('div', 'grid');
     head.appendChild(button('ib', 'Select all', function () {
       shots.forEach(function (m) { f.chosen[m.id] = true; });
@@ -497,7 +522,9 @@
     shots.forEach(function (m) {
       var l = el('label', 'tile'), i = document.createElement('input'); i.type = 'checkbox'; i.checked = !!f.chosen[m.id];
       i.onchange = function () { f.chosen[m.id] = i.checked; count(); };
-      var img = photoView(m.photo); img.onclick = null;
+      var img;
+      if (m.file_name) img = el('div', 'doc', m.file_name);
+      else { img = photoView(m.photo); img.onclick = null; }
       l.append(img, i); grid.appendChild(l);
     });
     var who = el('div'), where = el('div');
@@ -563,7 +590,7 @@
       files.unlocked = true; await sb.rpc('files_remember_unlock');
       if (form === f) render();
     });
-    ui.body.append(el('div', 'note', 'Enter the NAGeo Files code once to save photos there.'), code, go);
+    ui.body.append(el('div', 'note', 'Enter the NAGeo Files code once to save things there.'), code, go);
     code.focus();
   }
   async function saveToFiles(f, go) {
@@ -590,12 +617,13 @@
         go.textContent = 'Saving ' + (i + 1) + ' of ' + shots.length + '…';
         var got = await sb.storage.from('chat-photos').download(m.photo);
         if (got.error) throw got.error;
-        var target = c.id + '/' + crypto.randomUUID() + '.jpg';
-        var up = await sb.storage.from('nageo-files-documents').upload(target, got.data, { contentType: 'image/jpeg' });
+        var type = m.file_name ? got.data.type || 'application/octet-stream' : 'image/jpeg';
+        var target = c.id + '/' + crypto.randomUUID() + (m.file_name ? extension(m.file_name) : '.jpg');
+        var up = await sb.storage.from('nageo-files-documents').upload(target, got.data, { contentType: type });
         if (up.error) throw up.error;
         var d = new Date(m.created_at), two = function (n) { return (n < 10 ? '0' : '') + n; };
-        var file = 'Chat photo ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + two(d.getMinutes()) + ' ' + (names[m.sender] || 'team') + ' ' + m.id + '.jpg';
-        var row = await sb.from('nageo_files_files').insert({ customer_id: c.id, folder_id: folder, name: file, size: got.data.size, mime_type: 'image/jpeg', storage_path: target });
+        var file = m.file_name || 'Chat photo ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + two(d.getMinutes()) + ' ' + (names[m.sender] || 'team') + ' ' + m.id + '.jpg';
+        var row = await sb.from('nageo_files_files').insert({ customer_id: c.id, folder_id: folder, name: file, size: got.data.size, mime_type: type, storage_path: target });
         if (row.error) { await sb.storage.from('nageo-files-documents').remove([target]); throw row.error; }
         f.chosen[m.id] = false; done++;       // a retry skips the ones already saved
       }
@@ -606,7 +634,7 @@
     }
     lastPick = c;
     if (form !== f) return;
-    form = { type: 'saved', text: 'Saved ' + done + (done === 1 ? ' photo' : ' photos') + ' to ' + c.name + '.' };
+    form = { type: 'saved', text: 'Saved ' + done + (done === 1 ? ' item' : ' items') + ' to ' + c.name + '.' };
     render();
   }
 
@@ -673,7 +701,8 @@
 
   /* ---------- messages ---------- */
   function threadOf(m) { return m.room_id ? 'r:' + m.room_id : m.recipient === null ? ALL : (m.sender === me.id ? m.recipient : m.sender); }
-  var COLS = 'id,sender,recipient,room_id,body,photo,created_at,mentions';
+  var COLS = 'id,sender,recipient,room_id,body,photo,file_name,file_size,created_at,mentions';
+  function extension(name) { var x = /\.[a-z0-9]{1,8}$/i.exec(name); return x ? x[0].toLowerCase() : ''; }
 
   async function loadRooms() {
     var r = await sb.from('chat_rooms').select('id,name,kind,created_by,restricted,roles').order('name');
@@ -757,16 +786,17 @@
       var shot = shots[0];
       var msg = to.indexOf('r:') === 0 ? { room_id: to.slice(2), body: body } : { recipient: to === ALL ? null : to, body: body };
       if (shot) {
-        msg.photo = me.id + '/' + crypto.randomUUID() + '.jpg';
-        var up = await sb.storage.from('chat-photos').upload(msg.photo, shot.blob, { contentType: 'image/jpeg' });
-        if (up.error) { ui.err.textContent = 'Photo not sent. Check your internet and try again.'; break; }
+        msg.photo = me.id + '/' + crypto.randomUUID() + (shot.name ? extension(shot.name) : '.jpg');
+        if (shot.name) { msg.file_name = shot.name; msg.file_size = shot.blob.size; }
+        var up = await sb.storage.from('chat-photos').upload(msg.photo, shot.blob, { contentType: shot.name ? shot.blob.type || 'application/octet-stream' : 'image/jpeg' });
+        if (up.error) { ui.err.textContent = 'Not sent. Check your internet and try again.'; break; }
       }
       var r = await sb.from('chat_messages').insert(msg).select(COLS).single();
       if (r.error) { ui.err.textContent = 'Not sent. Check your internet and try again.'; break; }
       // The caption goes with the first photo. Anything that failed stays ready to send again.
       body = ''; ui.input.value = '';
       shots.shift();
-      if (shot) URL.revokeObjectURL(shot.url);
+      if (shot && shot.url) URL.revokeObjectURL(shot.url);
       var failed = ui.err.textContent;
       receive(r.data);
       ui.err.textContent = failed;

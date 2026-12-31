@@ -46,7 +46,7 @@ Deno.serve(async (req) => {
     const { data: msg, error } = await db.from("chat_messages")
       .update({ pushed_at: new Date().toISOString() })
       .eq("id", id).eq("sender", auth.user.id).is("pushed_at", null)
-      .select("id,sender,recipient,room_id,body,photo,mentions").maybeSingle();
+      .select("id,sender,recipient,room_id,body,photo,file_name,mentions").maybeSingle();
     if (error) throw error;
     if (!msg) return reply({ sent: 0 });
 
@@ -74,7 +74,7 @@ Deno.serve(async (req) => {
       id: msg.id,
       thread: msg.room_id ? "r:" + msg.room_id : msg.recipient ? msg.sender : "all",
       title: msg.recipient ? from.full_name : from.full_name + (tagged.has(user) ? " tagged you" : "") + (tagged.has(user) && !room ? "" : where),
-      body: !msg.body ? "Sent a photo" : msg.body.length > 160 ? msg.body.slice(0, 157) + "..." : msg.body,
+      body: !msg.body ? (msg.file_name ? "Sent a file: " + msg.file_name : "Sent a photo") : msg.body.length > 160 ? msg.body.slice(0, 157) + "..." : msg.body,
     });
     let sent = 0;
     await Promise.all((subs || []).map(async (s) => {
