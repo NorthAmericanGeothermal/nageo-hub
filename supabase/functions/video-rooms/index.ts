@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import webpush from "npm:web-push@3.6.7";
 
 const CORS = {
   "Access-Control-Allow-Origin": "https://northamericangeothermal.github.io",
@@ -32,6 +33,34 @@ async function daily(path: string, method = "GET", body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   });
   return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
+}
+
+const RING_MS = 45_000;   // long enough to unlock a phone and open the app
+
+// Alerts the devices of people who may not have a page open: up to three times, until they respond.
+// deno-lint-ignore no-explicit-any
+async function pushRings(db: any, rings: { id: string; to_user: string; room_id: string }[], from: string, room: string) {
+  const { data: vapid } = await db.from("chat_keys").select("pub,priv").eq("id", 1).maybeSingle();
+  if (!vapid) return;
+  webpush.setVapidDetails("https://northamericangeothermal.github.io/nageo-hub/", vapid.pub, vapid.priv);
+  for (let round = 0; round < 3; round++) {
+    if (round) await new Promise((r) => setTimeout(r, 12_000));
+    const { data: live } = await db.from("video_rings").select("id").eq("status", "ringing").in("id", rings.map((r) => r.id));
+    const still = new Set((live || []).map((r: { id: string }) => r.id));
+    const to = rings.filter((r) => still.has(r.id));
+    if (!to.length) return;
+    const { data: subs } = await db.from("chat_push_subs").select("user_id,endpoint,p256dh,auth").in("user_id", to.map((r) => r.to_user));
+    await Promise.all((subs || []).map(async (s: { user_id: string; endpoint: string; p256dh: string; auth: string }) => {
+      const ring = to.find((r) => r.to_user === s.user_id)!;
+      try {
+        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+          JSON.stringify({ type: "ring", id: ring.id, round, room: ring.room_id, title: from + " invited you to a meeting", body: "Tap to join " + room }),
+          { TTL: 45, urgency: "high" });
+      } catch (e) {
+        console.error("ring push failed", (e as { statusCode?: number }).statusCode, String(e));
+      }
+    }));
+  }
 }
 
 Deno.serve(async (req) => {
@@ -104,6 +133,14 @@ Deno.serve(async (req) => {
       return reply({ ok: true });
     }
 
+    // The person being rung says they are joining, or not.
+    if (body.action === "ring_answer") {
+      const { error } = await db.from("video_rings").update({ status: body.ok ? "answered" : "declined" })
+        .eq("id", String(body.ring || "")).eq("to_user", uid).eq("status", "ringing");
+      if (error) throw error;
+      return reply({ ok: true });
+    }
+
     const { data: room } = await db.from("video_rooms").select("*").eq("id", String(body.id || "")).maybeSingle();
     if (!room) return reply({ error: "That room no longer exists." }, 404);
     const canManage = me.is_admin || room.created_by === uid;
@@ -171,6 +208,56 @@ Deno.serve(async (req) => {
       return reply({ ok: true });
     }
 
+    // Inviting teammates. Only someone who is in the room right now can do it.
+    if (["ring_people", "ring", "ring_status", "ring_cancel"].includes(body.action)) {
+      if (body.action === "ring_cancel") {
+        const { error } = await db.from("video_rings").update({ status: "cancelled" }).eq("room_id", room.id).eq("from_user", uid).eq("status", "ringing");
+        if (error) throw error;
+        return reply({ ok: true });
+      }
+      const since = new Date(Date.now() - RING_MS).toISOString();
+      if (body.action === "ring_status") {
+        const { data: rows, error } = await db.from("video_rings").select("to_user,status,created_at")
+          .eq("room_id", room.id).eq("from_user", uid)
+          .gte("created_at", new Date(Date.now() - 2 * RING_MS).toISOString()).order("created_at");
+        if (error) throw error;
+        const latest = new Map((rows || []).map((r: { to_user: string; status: string; created_at: string }) =>
+          [r.to_user, r.status === "ringing" && r.created_at < since ? "missed" : r.status]));
+        return reply({ rings: [...latest].map(([user, status]) => ({ user, status })) });
+      }
+      // Daily's list of who is in a room runs behind, so a pass handed out in the last minute also counts.
+      const { data: mine } = await db.from("video_tickets").select("ticket,created_at").eq("room_id", room.id).eq("user_id", uid);
+      const presence = await daily("/presence");
+      const here: { userId?: string }[] = (presence.data || {})[room.daily_name] || [];
+      const tickets = new Set((mine || []).map((t: { ticket: string }) => t.ticket));
+      const justJoined = (mine || []).some((t: { created_at: string }) => Date.now() - new Date(t.created_at).getTime() < 60_000);
+      if (!justJoined && !here.some((p) => p.userId && tickets.has(p.userId))) return reply({ error: "Join the room first." }, 403);
+      if (room.closed) return reply({ error: "This room is closed." }, 403);
+
+      const staff = await db.rpc("video_ring_staff");
+      if (staff.error) throw staff.error;
+      const others = (staff.data as { user_id: string; full_name: string }[]).filter((p) => p.user_id !== uid);
+      if (body.action === "ring_people") return reply({ people: others.map((p) => ({ user: p.user_id, name: p.full_name })) });
+
+      const asked = new Set(Array.isArray(body.to) ? body.to.map(String) : []);
+      let to = others.filter((p) => asked.has(p.user_id)).map((p) => p.user_id);
+      if (!to.length) return reply({ error: "Pick who to invite." }, 400);
+      // Someone whose phone is already ringing is left alone.
+      const { data: busy } = await db.from("video_rings").select("to_user").eq("status", "ringing").gte("created_at", since).in("to_user", to);
+      const already = new Set((busy || []).map((r: { to_user: string }) => r.to_user));
+      to = to.filter((u) => !already.has(u));
+      if (!to.length) return reply({ ok: true, rung: 0 });
+      const { data: rings, error } = await db.from("video_rings")
+        .insert(to.map((u) => ({ room_id: room.id, room_name: room.name, from_user: uid, from_name: me.full_name, to_user: u })))
+        .select("id,to_user,room_id");
+      if (error) throw error;
+      const work = pushRings(db, rings!, me.full_name, room.name).catch((e) => console.error(e));
+      // deno-lint-ignore no-explicit-any
+      const runtime = (globalThis as any).EdgeRuntime;
+      if (runtime?.waitUntil) runtime.waitUntil(work); else await work;
+      return reply({ ok: true, rung: rings!.length });
+    }
+
     if (["kick", "kick_all", "lock_again", "close", "reopen"].includes(body.action)) {
       if (!me.is_admin) return reply({ error: "Only an admin can do that." }, 403);
 
@@ -183,6 +270,13 @@ Deno.serve(async (req) => {
         const ids = (rows || []).map((r: { ticket: string }) => r.ticket);
         await eject(ids);
       };
+      const withdraw = async (person?: string) => {
+        let q = db.from("video_rings").update({ status: "cancelled" }).eq("room_id", room.id).eq("status", "ringing");
+        if (person) q = q.eq("to_user", person);
+        const { error } = await q;
+        if (error) throw error;
+      };
+      if (body.action !== "reopen" && body.action !== "kick") await withdraw();
       const forget = async (person?: string) => {
         let q = db.from("video_unlocks").delete().eq("room_id", room.id);
         if (person) q = q.eq("user_id", person);
@@ -199,6 +293,7 @@ Deno.serve(async (req) => {
         }
         const { data: t } = await db.from("video_tickets").select("user_id").eq("ticket", String(body.ticket || "")).eq("room_id", room.id).maybeSingle();
         if (!t) return reply({ error: "That person has already left." }, 404);
+        await withdraw(t.user_id);
         await forget(t.user_id);
         await kick(t.user_id);
       } else if (body.action === "lock_again") {
@@ -230,6 +325,7 @@ Deno.serve(async (req) => {
         .update({ pw_salt: salt, pw_hash: salt ? await hashPw(password, salt) : null }).eq("id", room.id);
       if (error) throw error;
       await db.from("video_pw_fails").delete().eq("room_id", room.id);
+      await db.from("video_rings").update({ status: "cancelled" }).eq("room_id", room.id).eq("status", "ringing");
       await db.from("video_unlocks").delete().eq("room_id", room.id);
       return reply({ ok: true });
     }
@@ -237,8 +333,17 @@ Deno.serve(async (req) => {
     if (body.action === "join") {
       // Admins need the password too, so a locked room stays private. They can reset it if it is forgotten.
       if (room.closed && !me.is_admin) return reply({ error: "An admin has closed this room." }, 403);
-      let unlocked = false;
-      if (room.pw_hash && sid) {
+      // Someone inside the room invited this person: that lets them in without the password, once, for 5 minutes.
+      let invited = false;
+      if (body.ring) {
+        const { data: used, error } = await db.from("video_rings").update({ status: "answered" })
+          .eq("id", String(body.ring)).eq("to_user", uid).eq("room_id", room.id).eq("status", "ringing")
+          .gte("created_at", new Date(Date.now() - 5 * 60 * 1000).toISOString()).select("id");
+        if (error) throw error;
+        invited = !!used?.length;
+      }
+      let unlocked = invited;
+      if (room.pw_hash && sid && !unlocked) {
         const { data: u } = await db.from("video_unlocks").select("room_id").eq("session_id", sid).eq("room_id", room.id).eq("user_id", uid).maybeSingle();
         unlocked = !!u;
       }

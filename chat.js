@@ -807,6 +807,9 @@
 
   function boot() {
     sb = makeClient();
+    // Incoming video calls ring on every page that has the chat, sharing this sign-in.
+    window.NageoSb = sb;
+    var ringer = document.createElement('script'); ringer.src = '/nageo-hub/ring.js'; document.head.appendChild(ringer);
     window.NageoChat = { signOut: unsubscribe };
     sb.auth.onAuthStateChange(function (event, session) {
       // Run outside the auth callback: calling Supabase inside it can lock up.
