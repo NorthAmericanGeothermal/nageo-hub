@@ -169,7 +169,7 @@ async function load() {
 async function copyGuestLink(room) {
   // Only ask the server when there is no link yet: a wait here can stop the browser allowing the copy.
   if (!room.invite) room.invite = (await api({ action: 'invite', id: room.id })).invite;
-  var link = new URL('guest.html#' + room.invite, location.href).href;
+  var link = 'https://meet.northamericangeo.com/#' + room.invite;
   try { await navigator.clipboard.writeText(link); return true; } catch (e) { prompt('Copy this guest link', link); return false; }
 }
 
