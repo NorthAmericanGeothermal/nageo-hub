@@ -34,22 +34,41 @@
   document.addEventListener('touchend', unlock, true);   // iPhone only counts the lift of a finger
   document.addEventListener('click', unlock, true);
 
-  // Two bursts of a two-tone trill every 3 seconds, like a desk phone. The whole ring is lined up on the
-  // audio clock at once, because browsers slow down the timers of a minimized window.
-  function ringtone(ms) {
-    unlock();   // an installed app may play sound before anyone has clicked in it
-    if (!audio) return;
-    out = audio.createGain(); out.connect(audio.destination);
-    for (var at = 0; at < ms / 1000; at += 3) {
-      [at, at + 0.6].forEach(function (start) {
-        for (var i = 0; i < 16; i++) {
-          var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + start + i * 0.028;
-          o.type = 'sine'; o.frequency.value = i % 2 ? 480 : 620;
-          g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.027);
-          o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.03);
-        }
-      });
+  // The ringtone is a recorded voice, repeated. A trill stands in if the recording cannot be loaded.
+  var clip = null, clipLoad = null;
+  function loadClip() {
+    unlock();
+    if (!clipLoad && audio) clipLoad = fetch('/nageo-hub/ring-voice.mp3')
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(function (data) { return new Promise(function (ok, no) { audio.decodeAudioData(data, ok, no); }); })
+      .then(function (buffer) { clip = buffer; })
+      .catch(function (e) { clipLoad = null; console.warn('ringtone', e); });
+    return clipLoad || Promise.resolve();
+  }
+  function trill(at) {
+    for (var i = 0; i < 16; i++) {
+      var o = audio.createOscillator(), g = audio.createGain(), t = at + i * 0.028;
+      o.type = 'square'; o.frequency.value = i % 2 ? 480 : 620;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.8, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.027);
+      o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.03);
     }
+  }
+  // The whole ring is lined up on the audio clock at once, because browsers slow down the timers of a
+  // minimized window. An installed app may play sound before anyone has clicked in it.
+  function ringtone(ms) {
+    unlock();
+    if (!audio) return;
+    var mine = audio.createGain(); mine.connect(audio.destination); out = mine;
+    var asked = Date.now();
+    loadClip().then(function () {
+      if (out !== mine) return;   // answered or cancelled while loading
+      var left = (ms - (Date.now() - asked)) / 1000, every = clip ? clip.duration + 0.6 : 3;
+      for (var at = 0; at < left; at += every) {
+        var t = audio.currentTime + at;
+        if (!clip) { trill(t); trill(t + 0.6); continue; }
+        var src = audio.createBufferSource(); src.buffer = clip; src.connect(out); src.start(t); src.stop(audio.currentTime + left);
+      }
+    });
   }
   function buzz() { if (navigator.vibrate) try { navigator.vibrate([400, 200, 400]); } catch (e) {} }
 
@@ -136,6 +155,7 @@
         else if (session) start(session);
       }, 0);
     });
+    loadClip();   // ready before the first invite
     document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', function (e) {
