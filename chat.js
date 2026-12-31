@@ -42,11 +42,14 @@
   function soundOn() { try { return localStorage.getItem('nageo-chat-sound') !== 'off'; } catch (e) { return true; } }
   function beep() {
     if (!audio || audio.state !== 'running') return;
-    [[880, 0], [1320, 0.13]].forEach(function (n) {
-      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + n[1];
-      o.type = 'sine'; o.frequency.value = n[0];
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
-      o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.4);
+    // A four-note rising chime, about a second and a half: [pitch, start, length, loudness].
+    [[784, 0, 0.22, 0.3], [1047, 0.15, 0.22, 0.3], [1319, 0.30, 0.3, 0.3], [1568, 0.56, 0.95, 0.34]].forEach(function (n) {
+      [[1, 1], [2, 0.25]].forEach(function (h) {          // the quiet octave above gives it a bell tone
+        var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + n[1];
+        o.type = 'sine'; o.frequency.value = n[0] * h[0];
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(n[3] * h[1], t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + n[2]);
+        o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + n[2] + 0.05);
+      });
     });
   }
   // With several NAGeo tabs open, only one of them pings for a given message.
