@@ -7,7 +7,7 @@
   var URL_ = 'https://hpgwwegjsxyxovdattoc.supabase.co';
   var KEY = 'sb_publishable_D2PqYQoJjZ8koEM9NPvmeg_KB_Wa66H';
   var RING_MS = 45000;
-  var sb, me = null, channel = null, audio = null, timer = null, showing = null, root = null, loop = null, stopAt = null, title = null, done = {};
+  var sb, me = null, channel = null, audio = null, out = null, timer = null, showing = null, root = null, loop = null, stopAt = null, title = null, done = {};
 
   function cookie(k) { var out = '', i = 0, m; while ((m = document.cookie.match(new RegExp('(?:^|; )nageo_s_' + i + '=([^;]*)')))) { out += decodeURIComponent(m[1]); i++; } return i ? out : null; }
   var storage = {
@@ -34,23 +34,29 @@
   document.addEventListener('touchend', unlock, true);   // iPhone only counts the lift of a finger
   document.addEventListener('click', unlock, true);
 
-  // Two bursts of a two-tone trill, like a desk phone.
-  function trill() {
-    if (navigator.vibrate) try { navigator.vibrate([400, 200, 400]); } catch (e) {}
-    if (!audio || audio.state !== 'running') return;
-    [0, 0.6].forEach(function (start) {
-      for (var i = 0; i < 16; i++) {
-        var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + start + i * 0.028;
-        o.type = 'sine'; o.frequency.value = i % 2 ? 480 : 620;
-        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.027);
-        o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.03);
-      }
-    });
+  // Two bursts of a two-tone trill every 3 seconds, like a desk phone. The whole ring is lined up on the
+  // audio clock at once, because browsers slow down the timers of a minimized window.
+  function ringtone(ms) {
+    unlock();   // an installed app may play sound before anyone has clicked in it
+    if (!audio) return;
+    out = audio.createGain(); out.connect(audio.destination);
+    for (var at = 0; at < ms / 1000; at += 3) {
+      [at, at + 0.6].forEach(function (start) {
+        for (var i = 0; i < 16; i++) {
+          var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + start + i * 0.028;
+          o.type = 'sine'; o.frequency.value = i % 2 ? 480 : 620;
+          g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.027);
+          o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.03);
+        }
+      });
+    }
   }
+  function buzz() { if (navigator.vibrate) try { navigator.vibrate([400, 200, 400]); } catch (e) {} }
 
   function stop() {
     if (!showing) return;
     clearInterval(loop); clearTimeout(stopAt);
+    if (out) { out.disconnect(); out = null; }   // silences the rest of the ring
     if (navigator.vibrate) try { navigator.vibrate(0); } catch (e) {}
     if (title !== null) { document.title = title; title = null; }
     if (root) { root.remove(); root = null; }
@@ -97,9 +103,9 @@
     root.tabIndex = -1; root.showModal();
     root.focus();   // so a space or Enter already being typed cannot answer or decline
     title = document.title; document.title = '\u{1F4DE} ' + ring.from_name + ' invited you';
-    trill(); loop = setInterval(trill, 3000);
-    var left = Math.max(3000, RING_MS - (Date.now() - new Date(ring.created_at).getTime()));
-    stopAt = setTimeout(function () { done[ring.id] = 1; stop(); }, Math.min(left, RING_MS));
+    var left = Math.min(RING_MS, Math.max(3000, RING_MS - (Date.now() - new Date(ring.created_at).getTime())));
+    ringtone(left); buzz(); loop = setInterval(buzz, 3000);
+    stopAt = setTimeout(function () { done[ring.id] = 1; stop(); }, left);
   }
 
   // Asks for the newest ring, so one answered or cancelled elsewhere stops here too.
